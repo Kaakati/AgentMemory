@@ -163,7 +163,11 @@ impl Config {
                 other => bail!("tools must be none, apps or all, not {other:?}"),
             },
             redact_secrets: raw.get("redactSecrets").and_then(Value::as_bool).unwrap_or(true),
-            gpu: match raw.get("gpu").and_then(Value::as_str).unwrap_or("auto") {
+            gpu: match raw.get("gpu").map_or("auto", |v| match v {
+                Value::Bool(true) => "on",
+                Value::Bool(false) => "off",
+                other => other.as_str().unwrap_or("auto"),
+            }) {
                 "auto" => Gpu::Auto,
                 "on" => Gpu::On,
                 "off" => Gpu::Off,

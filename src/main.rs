@@ -7,6 +7,7 @@ mod graph;
 mod guard;
 mod ingest;
 mod install;
+mod lean;
 mod learned;
 mod mcp;
 mod readers;

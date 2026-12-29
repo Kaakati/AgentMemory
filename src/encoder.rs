@@ -4,6 +4,7 @@
 //! jina-reranker-v1-tiny for the final order. Large embedding jobs go to a GPU when one works.
 
 use crate::config::Gpu;
+use crate::lean::{self, Words};
 use anyhow::{Context, Result, anyhow, bail};
 use rten::{Model, NodeId, ValueOrView};
 use rten_tensor::NdTensor;
@@ -11,7 +12,8 @@ use rten_tensor::prelude::*;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 use tokenizers::{EncodeOptions, Tokenizer};
 
 pub const DIM: usize = 768;
@@ -21,6 +23,8 @@ const EMBED_MAX_TOKENS: usize = 2048;
 const RERANK_MAX_TOKENS: usize = 1024;
 const RERANK_MAX_CHARS: usize = 3500;
 const BATCH: usize = 16;
+/// Models take hundreds of megabytes, and an agent session can stay open for days after its last search.
+const IDLE: Duration = Duration::from_secs(120);
 /// Below this many passages the CPU finishes before a GPU has loaded the model.
 const GPU_FROM: usize = 64;
 
@@ -91,13 +95,21 @@ pub trait Encoder: Send + Sync {
 
 struct Net {
     model: Model,
+    words: Option<Words>,
 }
 
 impl Net {
-    fn load(dir: &Path) -> Result<Net> {
-        let model = Model::load_file(dir.join("model_quantized.onnx"))
-            .map_err(|e| anyhow!("loading {}: {e}", dir.display()))?;
-        Ok(Net { model })
+    fn load(dir: &Path, embed: bool) -> Result<Net> {
+        let path = if embed {
+            lean::model(dir)?
+        } else {
+            dir.join("model_quantized.onnx")
+        };
+        // SAFETY: mapped files must not change while they are in use. These are written under another name, checked,
+        // renamed into place, and never written again.
+        let model = unsafe { Model::load_mmap(&path) }.map_err(|e| anyhow!("loading {}: {e}", dir.display()))?;
+        let words = embed.then(|| Words::open(dir)).transpose()?;
+        Ok(Net { model, words })
     }
 
     fn node(&self, name: &str) -> Result<NodeId> {
@@ -110,10 +122,18 @@ impl Net {
         let shape = [rows.len(), width];
         let ids = NdTensor::from_fn(shape, |[r, c]| rows[r].get(c).copied().unwrap_or(pad));
         let mask = NdTensor::from_fn(shape, |[r, c]| i32::from(c < rows[r].len()));
-        let inputs: Vec<(NodeId, ValueOrView)> = vec![
+        let mut inputs: Vec<(NodeId, ValueOrView)> = vec![
             (self.node("input_ids")?, ids.view().into()),
             (self.node("attention_mask")?, mask.view().into()),
         ];
+        if let Some(words) = &self.words {
+            let tokens: Vec<i32> = rows
+                .iter()
+                .flat_map(|r| r.iter().copied().chain(std::iter::repeat(pad)).take(width))
+                .collect();
+            let found = NdTensor::from_data([rows.len(), width, DIM], words.rows(&tokens)?);
+            inputs.push((self.node(lean::ROWS)?, found.into()));
+        }
         let [out] = self
             .model
             .run_n(inputs, [self.node(output)?], None)
@@ -129,14 +149,42 @@ enum Device {
     Gpu(crate::gpu::GpuNet),
 }
 
+/// What a search needs in memory. Gone again when no search has come for a while.
+#[derive(Default)]
+struct Loaded {
+    tokenizer: Option<Arc<Tokenizer>>,
+    embed: Option<Arc<Net>>,
+    rerank_tokenizer: Option<Arc<Tokenizer>>,
+    rerank: Option<Arc<Net>>,
+    used: Option<Instant>,
+}
+
 pub struct LocalEncoder {
     dir: PathBuf,
     gpu: Gpu,
     device: Mutex<Device>,
-    tokenizer: OnceLock<Tokenizer>,
-    embed: OnceLock<Net>,
-    rerank_tokenizer: OnceLock<Tokenizer>,
-    rerank: OnceLock<Net>,
+    loaded: Arc<Mutex<Loaded>>,
+    idle: Duration,
+}
+
+fn lock(loaded: &Mutex<Loaded>) -> MutexGuard<'_, Loaded> {
+    loaded.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Waits until nothing was used for `idle`, then drops it all. Work in progress keeps what it holds.
+fn release_when_idle(loaded: &Mutex<Loaded>, idle: Duration) {
+    loop {
+        let mut now = lock(loaded);
+        let left = now.used.map_or(Duration::ZERO, |at| idle.saturating_sub(at.elapsed()));
+        if left.is_zero() {
+            let gone = std::mem::take(&mut *now);
+            drop(now);
+            drop(gone);
+            return;
+        }
+        drop(now);
+        std::thread::sleep(left);
+    }
 }
 
 impl LocalEncoder {
@@ -146,21 +194,29 @@ impl LocalEncoder {
             dir: home.join("models"),
             gpu,
             device: Mutex::new(Device::Cpu),
-            tokenizer: OnceLock::new(),
-            embed: OnceLock::new(),
-            rerank_tokenizer: OnceLock::new(),
-            rerank: OnceLock::new(),
+            loaded: Arc::default(),
+            idle: IDLE,
         }
     }
 
-    fn net<'a>(&self, slot: &'a OnceLock<Net>, name: &str, files: &[Remote]) -> Result<&'a Net> {
-        if let Some(net) = slot.get() {
-            return Ok(net);
+    fn part<T>(
+        &self,
+        slot: impl Fn(&mut Loaded) -> &mut Option<Arc<T>>,
+        load: impl FnOnce() -> Result<T>,
+    ) -> Result<Arc<T>> {
+        let mut loaded = lock(&self.loaded);
+        // A time is there exactly as long as a thread watches it.
+        if loaded.used.replace(Instant::now()).is_none() {
+            let (shared, idle) = (self.loaded.clone(), self.idle);
+            std::thread::spawn(move || release_when_idle(&shared, idle));
         }
-        let dir = self.dir.join(name);
-        ensure_files(&dir, files)?;
-        let net = Net::load(&dir)?;
-        Ok(slot.get_or_init(|| net))
+        if let Some(part) = slot(&mut loaded) {
+            return Ok(part.clone());
+        }
+        let part = Arc::new(load()?);
+        *slot(&mut loaded) = Some(part.clone());
+        loaded.used = Some(Instant::now());
+        Ok(part)
     }
 
     /// Downloads the models every search needs. The one for the GPU comes with the first job that uses it.
@@ -176,16 +232,10 @@ impl LocalEncoder {
     fn embed_texts(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         let dir = self.dir.join("embed");
         ensure_files(&dir, &EMBED_FILES[2..])?;
-        let tokenizer = match self.tokenizer.get() {
-            Some(t) => t,
-            None => {
-                let t = load_tokenizer(&dir)?;
-                self.tokenizer.get_or_init(|| t)
-            }
-        };
+        let tokenizer = self.part(|l| &mut l.tokenizer, || load_tokenizer(&dir))?;
         let mut tokens = Vec::with_capacity(texts.len());
         for text in texts {
-            tokens.push(encode(tokenizer, text.as_str(), EMBED_MAX_TOKENS)?);
+            tokens.push(encode(&tokenizer, text.as_str(), EMBED_MAX_TOKENS)?);
         }
         // Similar lengths share a batch, so little work goes to padding.
         let mut order: Vec<usize> = (0..texts.len()).collect();
@@ -221,7 +271,9 @@ impl LocalEncoder {
                 }
             }
         }
-        self.net(&self.embed, "embed", &EMBED_FILES)?
+        let dir = self.dir.join("embed");
+        ensure_files(&dir, &EMBED_FILES)?;
+        self.part(|l| &mut l.embed, || Net::load(&dir, true))?
             .run(rows, 0, "sentence_embedding")
     }
 }
@@ -255,18 +307,14 @@ impl Encoder for LocalEncoder {
     }
 
     fn rerank(&self, query: &str, docs: &[&str]) -> Result<Vec<f32>> {
-        let net = self.net(&self.rerank, "rerank", &RERANK_FILES)?;
-        let tokenizer = match self.rerank_tokenizer.get() {
-            Some(t) => t,
-            None => {
-                let t = load_tokenizer(&self.dir.join("rerank"))?;
-                self.rerank_tokenizer.get_or_init(|| t)
-            }
-        };
+        let dir = self.dir.join("rerank");
+        ensure_files(&dir, &RERANK_FILES)?;
+        let net = self.part(|l| &mut l.rerank, || Net::load(&dir, false))?;
+        let tokenizer = self.part(|l| &mut l.rerank_tokenizer, || load_tokenizer(&dir))?;
         docs.iter()
             .map(|doc| {
                 let doc = &doc[..doc.floor_char_boundary(RERANK_MAX_CHARS)];
-                Ok(net.run(&[encode(tokenizer, (query, doc), RERANK_MAX_TOKENS)?], 0, "logits")?[0][0])
+                Ok(net.run(&[encode(&tokenizer, (query, doc), RERANK_MAX_TOKENS)?], 0, "logits")?[0][0])
             })
             .collect()
     }
@@ -367,6 +415,7 @@ mod tests {
     #[ignore = "downloads 340 MB of models"]
     fn real_models_rank_by_meaning() {
         let home = std::env::var_os("AGENTMEMORY_HOME").expect("AGENTMEMORY_HOME");
+        let home_dir = Path::new(&home);
         let enc = LocalEncoder::new(Path::new(&home), Gpu::On);
         let docs = [
             "We moved the billing service from AWS to Google Cloud in March.",
@@ -393,6 +442,30 @@ mod tests {
         enc.rerank("which cloud provider do we host on?", &[long_doc.as_str(); 32])
             .unwrap();
         println!("rerank of 32 long passages in {:?}", t.elapsed());
+
+        // The model that reads its words from disk answers exactly like the original.
+        let dir = home_dir.join("models/embed");
+        let whole = Net {
+            model: Model::load_file(dir.join("model_quantized.onnx")).unwrap(),
+            words: None,
+        };
+        let rows = vec![vec![2, 1500, 90_000, 262_143, 1], vec![2, 7, 1]];
+        let lean = Net::load(&dir, true).unwrap();
+        assert_eq!(
+            whole.run(&rows, 0, "sentence_embedding").unwrap(),
+            lean.run(&rows, 0, "sentence_embedding").unwrap()
+        );
+        drop((whole, lean));
+
+        // Nothing stays loaded, and the next question loads it again.
+        let short = LocalEncoder {
+            idle: Duration::from_millis(300),
+            ..LocalEncoder::new(home_dir, Gpu::Off)
+        };
+        let first = short.embed_query("still there?").unwrap();
+        std::thread::sleep(Duration::from_millis(900));
+        assert!(lock(&short.loaded).embed.is_none() && lock(&short.loaded).used.is_none());
+        assert_eq!(short.embed_query("still there?").unwrap(), first);
 
         // Queries run on the CPU and bulk indexing on the GPU, so both must land in one space.
         enc.begin_job(32);

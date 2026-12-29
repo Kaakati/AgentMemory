@@ -235,6 +235,10 @@ tells it to ask you, and cannot check that it did.
 - **GPU when it pays off.** Jobs of 64 passages or more go to the graphics card, which is looked up anew each time.
   Questions run on the CPU. On one NVIDIA card it embedded about 450 long passages a second. `agentmemory gpu` measures
   yours, and `agentmemory config gpu off` keeps everything on the CPU.
+- **Memory is given back.** An agent session holds about 10 MB until its first search. Searching takes about 0.6 GB for the
+  models, which is released after two idle minutes; the next search then takes about two seconds longer. The index of
+  meanings stays, about 80 MB for 380,000 passages. Indexing runs in a process of its own that ends when it is done: 0.6 GB
+  on the CPU, and up to 2.2 GB for a large job on the graphics card.
 - **Pinned models.** Every download is checked against a SHA-256 in the source.
 - **Size.** 380,000 passages take 2.4 GB.
 - **What is not Rust:** SQLite (C), and ONNX Runtime (C++) for the GPU. `cargo build --no-default-features` leaves out ONNX
@@ -243,7 +247,7 @@ tells it to ask you, and cannot check that it did.
 | File | Holds |
 |---|---|
 | `readers.rs`, `ingest.rs` | Reading each agent's transcripts, and one indexing run |
-| `encoder.rs`, `gpu.rs`, `search.rs` | Models, graphics cards, hybrid search |
+| `encoder.rs`, `lean.rs`, `gpu.rs`, `search.rs` | Models, graphics cards, hybrid search |
 | `store.rs`, `graph.rs` | The database, facts and paths |
 | `learned.rs`, `guard.rs`, `distill.rs` | Notes, guards, distilling |
 | `web.rs`, `ui/` | The web interface: server and page |
