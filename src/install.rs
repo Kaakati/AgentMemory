@@ -53,6 +53,10 @@ pub fn install(cfg: &Config, agent: Option<&str>) -> Result<PathBuf> {
     println!("3. Program");
     let exe = place(&cfg.home)?;
     println!("   {}", exe.display());
+    match on_path(exe.parent().context("the program has no folder")?, true) {
+        Ok(said) => println!("   {said}"),
+        Err(e) => println!("   `agentmemory` is not on your PATH ({e:#}); use the full path above"),
+    }
     println!("4. Agents");
     let plugin = cfg.home.join("plugin");
     write_plugin(&plugin, &exe)?;
@@ -79,6 +83,9 @@ pub fn uninstall(cfg: &Config) -> Result<()> {
             Ok(()) => println!("{name}: disconnected"),
             Err(e) => println!("{name}: {e:#}"),
         }
+    }
+    if let Err(e) = on_path(&cfg.home.join("bin"), false) {
+        println!("PATH: {e:#}");
     }
     println!(
         "Your memory is still in {}. Delete that folder to remove it.",
@@ -224,6 +231,60 @@ fn connect(agent: &str, cli: &Path, plugin: &Path) -> Result<()> {
 }
 
 /// The agent's command, including the `.cmd` files npm makes on Windows.
+/// Makes `agentmemory` a command in new terminals, or undoes that.
+#[cfg(windows)]
+fn on_path(bin: &Path, on: bool) -> Result<String> {
+    // Read and written unexpanded, so entries such as %USERPROFILE%\\x stay as they are. At the end of the list, so the
+    // libraries beside the program never come before another program's own. The last lines tell running programs.
+    const SCRIPT: &str = "$ErrorActionPreference = 'Stop'
+$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+$old = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+$rest = @($old.Split(';') | Where-Object { $_ -and $_.TrimEnd('\\') -ne $env:AM_BIN })
+$has = $rest.Count -ne @($old.Split(';') | Where-Object { $_ }).Count
+if ($has -eq ($env:AM_ON -eq '1')) { 'same'; exit }
+if ($env:AM_ON -eq '1') { $new = $old.TrimEnd(';') + ';' + $env:AM_BIN } else { $new = $rest -join ';' }
+$kind = if ($old) { $key.GetValueKind('Path') } else { 'ExpandString' }
+$key.SetValue('Path', $new.TrimStart(';'), $kind)
+[Environment]::SetEnvironmentVariable('AGENTMEMORY_PATH_SET', '1', 'User')
+[Environment]::SetEnvironmentVariable('AGENTMEMORY_PATH_SET', $null, 'User')
+'changed'";
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .env("AM_BIN", bin)
+        .env("AM_ON", if on { "1" } else { "0" })
+        .stdin(Stdio::null())
+        .output()?;
+    ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr).trim());
+    Ok(if String::from_utf8_lossy(&out.stdout).contains("changed") {
+        "added to your PATH; `agentmemory` works in new terminals".into()
+    } else {
+        "`agentmemory` is on your PATH".into()
+    })
+}
+
+#[cfg(unix)]
+fn on_path(bin: &Path, on: bool) -> Result<String> {
+    let user = std::env::home_dir().context("this user has no home folder")?;
+    let folder = user.join(".local/bin");
+    let link = folder.join("agentmemory");
+    let program = bin.join("agentmemory");
+    let ours = std::fs::read_link(&link).is_ok_and(|to| to == program);
+    if ours {
+        std::fs::remove_file(&link)?;
+    }
+    if !on {
+        return Ok(String::new());
+    }
+    std::fs::create_dir_all(&folder)?;
+    std::os::unix::fs::symlink(&program, &link).with_context(|| format!("linking {}", link.display()))?;
+    let listed = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d == folder));
+    Ok(if listed {
+        "`agentmemory` is on your PATH".into()
+    } else {
+        format!("linked in {}; add that folder to your PATH", folder.display())
+    })
+}
+
 pub fn program(name: &str) -> Option<PathBuf> {
     let endings: &[&str] = if cfg!(windows) { &[".exe", ".cmd"] } else { &[""] };
     std::env::split_paths(&std::env::var_os("PATH")?)

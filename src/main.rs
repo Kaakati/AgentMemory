@@ -39,6 +39,7 @@ const HELP: &str = "agentmemory: search every chat with your coding agents, and 
   enforce <id>             make such a note stop agents every time; --off undoes it
   learned                  list the notes
   distill                  read finished chats for lessons and facts now; --k <n> readings, --part for one per chat
+  tidy                     find notes that repeat or replace each other; --yes puts them away
   pending                  rules found in your chats that wait for your answer: approve <id>..., reject <id>...
   edit <id> <text>         reword a note; --undo takes back the last edit
   stats                    what the index holds
@@ -231,6 +232,27 @@ fn run() -> Result<()> {
         "distill" => {
             let calls = options.get("k").and_then(Value::as_u64).unwrap_or(10);
             return distill_chats(cfg, Some(calls as usize), options.contains_key("part"));
+        }
+        "tidy" => {
+            let apply = options.contains_key("yes");
+            let Some(_lock) = ingest::lock_file(&cfg, "distill.lock", Duration::ZERO)? else {
+                bail!("chats are being read right now; try again in a few minutes");
+            };
+            let mut session = session(cfg)?;
+            if apply {
+                println!("{} repeated facts joined", graph::join_repeats(&mut session.store)?);
+            }
+            let ask = distill::any_agent(&session)?;
+            let gone = distill::tidy(&mut session, &ask, apply, &|line| println!("{line}"))?;
+            println!(
+                "{gone} {}",
+                if apply {
+                    "put away"
+                } else {
+                    "could be put away: `agentmemory tidy --yes`"
+                }
+            );
+            return Ok(());
         }
         "pending" => {
             let store = store::Store::open(&cfg.db_path())?;
@@ -946,14 +968,17 @@ mod tests {
             ],
         });
         let mut done = distill::Done::default();
+        let nobody = |_: &str, _: &Value| -> Result<Value> { Ok(json!({"verdicts": []})) };
         distill::keep(
             &mut w.session,
             &answer,
             &read,
             "H--app--claude-worktrees-x",
+            &nobody,
             &mut done,
             &|_| (),
-        );
+        )
+        .unwrap();
         assert_eq!((done.notes, done.proposed, done.facts, done.refused), (2, 1, 1, 4));
         let list = w.ok("memory_learned", json!({}));
         assert_eq!(list["notes"], 2);
@@ -975,6 +1000,153 @@ mod tests {
         let left = w.ok("memory_learned", json!({}));
         assert_eq!(left["notes"], 1, "only the approved rule outlives the chat: {left}");
         assert_eq!(left["list"][0]["learned_from"]["quote"], "");
+    }
+
+    #[test]
+    fn distilling_does_not_repeat_itself() {
+        let mut w = World::new("repeat");
+        for (id, day, text) in [
+            (
+                "new",
+                "20",
+                "Export the report as PDF from now on. Billing uses Postgres and Redis.",
+            ),
+            ("old", "10", "Export the report as Word please. Billing uses Postgres."),
+        ] {
+            let at = |m: u32| format!("2026-01-{day}T10:0{m}:00.000Z");
+            w.chat(
+                "H--app",
+                id,
+                &[("user", &at(0), json!(text)), ("user", &at(1), json!("thanks"))],
+            );
+        }
+        w.ok("memory_refresh", json!({}));
+        let read = |w: &mut World, chat: &str, note: &str, quote: &str, objects: &[&str], verdict: &str| {
+            let (turns, _) = distill::part(&w.session.store.db, chat).unwrap();
+            let turn = w.session.store.session(chat, 0, false, false).unwrap()[0].0;
+            let fact = |o: &&str| json!({"subject": "Billing", "subject_kind": "service", "relation": "uses", "object": o, "object_kind": "technology", "turn": turn, "quote": "Billing uses Postgres", "from": ""});
+            let facts: Vec<Value> = objects.iter().map(fact).collect();
+            let answer = json!({"notes": [{"kind": "decision", "text": note, "turn": turn, "quote": quote, "everywhere": false}], "facts": facts});
+            let judge = |prompt: &str, _: &Value| -> Result<Value> {
+                assert!(prompt.contains("Pair 0"));
+                Ok(json!({"verdicts": [{"pair": 0, "verdict": verdict}]}))
+            };
+            let mut done = distill::Done::default();
+            distill::keep(&mut w.session, &answer, &turns, "H--app", &judge, &mut done, &|_| ()).unwrap();
+            done.notes
+        };
+
+        // Newest first, as distilling reads.
+        read(
+            &mut w,
+            "new",
+            "Export the report as PDF",
+            "Export the report as PDF",
+            &["Redis", "Postgres"],
+            "different",
+        );
+        // An older chat neither repeats a note, nor brings back what a later chat changed.
+        assert_eq!(
+            read(
+                &mut w,
+                "old",
+                "Export the report as Word",
+                "Export the report as Word",
+                &[],
+                "conflict"
+            ),
+            0
+        );
+        assert_eq!(
+            read(
+                &mut w,
+                "old",
+                "Export the report as PDF file",
+                "Export the report",
+                &["Postgres"],
+                "second_adds_nothing"
+            ),
+            0
+        );
+        let facts = w.ok("memory_entity", json!({"name": "Billing"}))["true_then"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(facts.len(), 2, "{facts:?}");
+        assert!(
+            facts
+                .iter()
+                .any(|f| f["says"] == "Billing uses Postgres" && f["from"] == "2026-01-10T10:00:00.000Z")
+        );
+
+        // A later one replaces it, and the old wording stays in its history.
+        read(
+            &mut w,
+            "new",
+            "Export the report as HTML",
+            "Export the report as PDF",
+            &[],
+            "conflict",
+        );
+        let list = w.ok("memory_learned", json!({}));
+        assert_eq!(list["notes"], 1, "{list}");
+        assert_eq!(list["list"][0]["text"], "Export the report as HTML");
+        assert_eq!(
+            list["list"][0]["earlier_wordings"][0]["text"],
+            "Export the report as PDF"
+        );
+    }
+
+    #[test]
+    fn tidying_never_loses_both() {
+        let mut w = World::new("tidy");
+        w.chat(
+            "H--app",
+            "s1",
+            &[(
+                "user",
+                "2026-01-10T10:00:00.000Z",
+                json!("always use blender for every model please"),
+            )],
+        );
+        w.ok("memory_refresh", json!({}));
+        let turn = w.session.store.session("s1", 0, false, false).unwrap()[0].0;
+        let texts = [
+            "always use blender",
+            "always use blender for every model",
+            "use blender for every model or scans",
+        ];
+        for text in texts {
+            let kind = if text.contains("scans") { "decision" } else { "rule" };
+            let answer = json!({"notes": [{"kind": kind, "text": text, "turn": turn, "quote": "use blender for every model", "everywhere": false}], "facts": []});
+            let (turns, _) = distill::part(&w.session.store.db, "s1").unwrap();
+            let different = |_: &str, _: &Value| -> Result<Value> { Ok(json!({"verdicts": []})) };
+            distill::keep(
+                &mut w.session,
+                &answer,
+                &turns,
+                "H--app",
+                &different,
+                &mut distill::Done::default(),
+                &|_| (),
+            )
+            .unwrap();
+        }
+        // Whatever the agent claims, one of the two rules stays.
+        let claims = |_: &str, _: &Value| -> Result<Value> {
+            Ok(
+                json!({"verdicts": (0..3).map(|i| json!({"pair": i, "verdict": "first_adds_nothing"})).collect::<Vec<_>>()}),
+            )
+        };
+        assert!(distill::tidy(&mut w.session, &claims, false, &|_| ()).unwrap() > 0);
+        let rules = |w: &World| distill::proposals(&w.session.store.db).unwrap().len();
+        assert_eq!(rules(&w), 2, "a preview changes nothing");
+        // What took another's place stays for that run, so it can take a second one. The last rule always stays.
+        for _ in 0..3 {
+            distill::tidy(&mut w.session, &claims, true, &|_| ()).unwrap();
+            assert!(rules(&w) >= 1);
+        }
+        assert_eq!(rules(&w), 1);
     }
 
     #[test]

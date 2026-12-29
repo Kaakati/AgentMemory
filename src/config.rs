@@ -89,7 +89,9 @@ pub const SETTINGS: [(&str, &str); 10] = [
 /// The data folder an installed program sits in, as `<home>/bin/agentmemory` beside `<home>/plugin`. Codex starts MCP
 /// servers without the user's environment variables, so the variable alone would send them to another database.
 pub fn installed_home() -> Option<PathBuf> {
+    // The command may be a link to the program.
     let exe = std::env::current_exe().ok()?;
+    let exe = if cfg!(windows) { exe } else { exe.canonicalize().ok()? };
     let bin = exe.parent().filter(|b| b.ends_with("bin"))?;
     bin.parent()
         .filter(|h| h.join("plugin/agentmemory").is_dir())

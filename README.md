@@ -44,13 +44,14 @@ That builds it and runs `agentmemory install`, which:
 
    With several cards, a real one wins over built-in graphics. If the first choice fails, the next one is tried, then the CPU.
 2. **Downloads the models** (340 MB, and 1.2 GB more for a GPU) and measures the speed.
-3. **Copies the program** to `~/.agentmemory/bin`.
+3. **Copies the program** to `~/.agentmemory/bin` and makes `agentmemory` a command: on Windows by adding that folder to
+   your user PATH, elsewhere by a link in `~/.local/bin`.
 4. **Installs the plugin** in Claude Code and Codex, whichever is there. `--agent claude` or `--agent codex` picks one.
 5. **Indexes your chats** in the background.
 6. **Distills them**: has your own agents read finished chats for what is worth keeping, up to 40 readings a day. This uses your
    Claude or Codex plan. [What is sent, and how to turn it off](#distilling).
 
-Run it again to update or repair. `agentmemory uninstall` disconnects both agents and keeps the memory.
+Run it again to update or repair. `agentmemory uninstall` disconnects both agents, undoes the PATH change and keeps the memory.
 
 **Codex runs a plugin's hooks only after you trust them:** open Codex, type `/hooks`, and approve the five from
 agentmemory. The memory tools work without that.
@@ -92,19 +93,25 @@ flowchart LR
   E --> F
   F --> G{Quote found in<br>the cited turn?}
   G -->|no| H[Refused]
-  G -->|yes| I{Already known?}
-  I -->|yes| H
-  I -->|no| J[Lessons, decisions,<br>how-tos, facts: saved]
-  I -->|no| K[Rules, preferences:<br>wait for you]
+  G -->|yes| I{Compared with<br>similar notes}
+  I -->|nothing new| H
+  I -->|replaces one| L[Old wording kept<br>as history]
+  I -->|new| J[Lessons, decisions,<br>how-tos, facts: saved]
+  I -->|new| K[Rules, preferences:<br>wait for you]
 ```
 
 - **Only proposals.** The reading agent has no shell and no memory tools, so text planted in an old chat cannot make it act.
 - **Your words weigh more.** A decision or rule needs a quote from you. A lesson that rests on an agent's own report is
   labelled as such wherever it is shown.
 - **You approve rules**, because they steer every later session: `agentmemory pending`, then `approve` or `reject`.
-- **What is sent:** parts of Claude chats go to Claude and of Codex chats to Codex, never across. Private and hidden turns
-  are not sent. Chats of other agents are not distilled.
-- **What it costs:** at most 40 readings a day, on Claude Haiku or Codex's default model. The newest chats go first.
+- **No repeats.** Similar notes are found by embedding, then the agent compares them: does the new one add nothing, say
+  more, or contradict? A similarity limit alone cannot tell: among real notes, some that differ scored 0.81 and some that
+  agree 0.71. On 104 real and 16 made-up pairs Haiku found 15 of 16 repeats and conflicts, with one false alarm. The later
+  chat wins a conflict, whichever was read first. `agentmemory tidy` looks through all stored notes the same way.
+- **What is sent:** text of Claude chats goes to Claude and of Codex chats to Codex, never across. Notes, names and facts
+  drawn from them are shared memory, so either agent may see those. Private and hidden turns are not sent. Chats of other
+  agents are not distilled.
+- **What it costs:** at most 40 readings a day, some with a short second question to compare notes, on Claude Haiku or Codex's default model. The newest chats go first.
   `agentmemory config distillDaily 10` lowers it, and `agentmemory config distill off` stops it.
 - **Deleting a chat** also deletes the notes and facts drawn from it. Rules you approved stay, without the quote.
 
@@ -216,7 +223,7 @@ tells it to ask you, and cannot check that it did.
 ## Privacy
 
 - Chats are stored, searched and embedded on your machine. Distilling sends parts of a chat back to the company it was held
-  with, and is the only thing that sends any. Turn it off with `agentmemory config distill off`.
+  with, and is the only thing that sends any. Notes drawn from it can reach any agent you use. Turn it off with `agentmemory config distill off`.
 - `agentmemory private <folder>` and the `memory_private` tool keep chats out of normal searches and out of distilling.
 - `agentmemory rm` deletes from this index only. The agent's own transcript file keeps its copy.
 - Secrets in known formats are blanked in stored tool output and in what distilling sends. They stay in stored chat text.

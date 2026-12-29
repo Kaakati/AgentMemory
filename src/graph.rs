@@ -643,11 +643,12 @@ pub fn remember(store: &mut Store, f: &Value, vis: i64) -> Result<Value> {
         .query_row(
             "SELECT id, valid_from FROM facts WHERE subject = ?1 AND predicate = ?2 AND object IS ?3 AND lower(ifnull(value, '')) = lower(ifnull(?4, ''))
                 AND retracted_at IS NULL AND (valid_to IS NULL OR valid_to > ?5)
-                -- Stated earlier than known so far: the same period, unless something else was true in between.
-                AND (valid_from <= ?5 OR NOT EXISTS(SELECT 1 FROM facts g WHERE g.subject = ?1 AND g.predicate = ?2 AND g.retracted_at IS NULL
+                -- Stated earlier than known so far: the same period, unless the relation holds one thing at a time and
+                -- something else was true in between.
+                AND (valid_from <= ?5 OR NOT ?6 OR NOT EXISTS(SELECT 1 FROM facts g WHERE g.subject = ?1 AND g.predicate = ?2 AND g.retracted_at IS NULL
                       AND g.id <> facts.id AND g.valid_from > ?5 AND g.valid_from < facts.valid_from))
               ORDER BY valid_from LIMIT 1",
-            params![subject.id, relation.name, object_id, value, from],
+            params![subject.id, relation.name, object_id, value, from, relation.single],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
@@ -1129,6 +1130,32 @@ pub fn facts_for(store: &Store, question: &str, vis: i64, limit: usize) -> Resul
     facts.reverse();
     facts.truncate(limit);
     Ok(facts)
+}
+
+/// Joins facts that say the same over one unbroken period, as versions before 0.2 could store them. Returns how many went.
+pub fn join_repeats(store: &mut Store) -> Result<usize> {
+    let many: Vec<&str> = RELATIONS.iter().filter(|r| !r.single).map(|r| r.name).collect();
+    let tx = store
+        .db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let sql = format!(
+        "SELECT a.id, b.id FROM facts a JOIN facts b ON b.subject = a.subject AND b.predicate = a.predicate AND b.object IS a.object
+            AND lower(ifnull(b.value, '')) = lower(ifnull(a.value, '')) AND (a.valid_from, a.id) < (b.valid_from, b.id)
+          WHERE a.predicate IN ({}) AND a.retracted_at IS NULL AND b.retracted_at IS NULL AND a.valid_to IS NULL AND b.valid_to IS NULL
+            AND NOT EXISTS(SELECT 1 FROM facts c WHERE c.subject = a.subject AND c.predicate = a.predicate AND c.object IS a.object
+              AND lower(ifnull(c.value, '')) = lower(ifnull(a.value, '')) AND c.retracted_at IS NULL AND c.valid_to IS NULL AND (c.valid_from, c.id) < (a.valid_from, a.id))",
+        marks(many.len())
+    );
+    let pairs: Vec<(i64, i64)> = tx
+        .prepare(&sql)?
+        .query_map(params_from_iter(many), |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (keep, gone) in &pairs {
+        tx.execute("UPDATE OR IGNORE evidence SET fact = ? WHERE fact = ?", [keep, gone])?;
+        tx.execute("DELETE FROM facts WHERE id = ?", [gone])?;
+    }
+    tx.commit()?;
+    Ok(pairs.len())
 }
 
 // ---- reviewing chats for facts ----
