@@ -1,18 +1,28 @@
+![AgentMemory](docs/banner.png)
+
 # AgentMemory
 
-Long-term memory for coding agents, in one Rust binary and one SQLite file. It reads the chats your agents already
-keep on disk, stores them word for word, and answers over MCP or the command line:
+Long-term memory for coding agents, in one Rust program and one SQLite file. It reads the chats Claude Code, Codex and
+others already keep on your disk, stores them word for word, and works out what is worth remembering. Your agents get it
+back through MCP and hooks, at the moment it matters.
 
-- **Search** by meaning and by keyword, with the date and the exact words.
-- **Learn, edit, unlearn**: an agent can be taught rules, preferences and lessons, reword them, and drop them again.
-- **A graph of dated facts** next to it: who owns what, what depends on what, what was true when. Every fact quotes
-  the turn that proves it.
+![How it fits together](docs/architecture.svg)
 
-Everything runs locally; the only network use is downloading the models.
+## What it solves
+
+| Problem | What AgentMemory does |
+|---|---|
+| Every session starts from zero, and you explain the project again | Shows your rules and a recap of the last chat in that folder when a session starts |
+| An agent repeats a mistake that was solved last month | Finished chats are read for lessons. A lesson on your prompt's subject comes up before work starts, and a [guard](#guards) stops the command itself |
+| "Why did we choose this?" has no answer | Decisions are kept with the reason and your exact words, linked to the chat |
+| Claude Code does not know what you told Codex | One memory for all of them |
+| Subagents do not know your rules | They get them when they start |
+| Notes go out of date, and nobody notices | Facts have a period. A new one ends the old one, and both stay readable |
+| An agent "remembers" something that never happened | Every fact and distilled note must quote a stored turn. The quote is checked before anything is saved |
 
 ## Install
 
-Needs [Rust](https://rustup.rs) 1.94 or newer.
+Needs [Rust](https://rustup.rs) 1.94 or newer, and Claude Code or Codex.
 
 ```
 git clone https://github.com/Kaakati/AgentMemory
@@ -36,52 +46,20 @@ That builds it and runs `agentmemory install`, which:
 2. **Downloads the models** (340 MB, and 1.2 GB more for a GPU) and measures the speed.
 3. **Copies the program** to `~/.agentmemory/bin`.
 4. **Installs the plugin** in Claude Code and Codex, whichever is there. `--agent claude` or `--agent codex` picks one.
-5. **Starts indexing** your chats in the background.
+5. **Indexes your chats** in the background.
+6. **Distills them**: has your own agents read finished chats for what is worth keeping, up to 40 readings a day. This uses your
+   Claude or Codex plan. [What is sent, and how to turn it off](#distilling).
 
 Run it again to update or repair. `agentmemory uninstall` disconnects both agents and keeps the memory.
 
-**Codex runs a plugin's hooks only after you trust them:** open Codex, type `/hooks`, and approve the four from
+**Codex runs a plugin's hooks only after you trust them:** open Codex, type `/hooks`, and approve the five from
 agentmemory. The memory tools work without that.
 
-## What the plugin adds
-
-| Hook | Claude Code | Codex | Does |
-|---|---|---|---|
-| SessionStart | yes | yes | Shows learned rules and a recap of the last chat in this folder |
-| UserPromptSubmit | yes | yes | Adds recorded facts about names in the prompt |
-| PreToolUse | yes | yes | Checks commands and edits against notes that have a guard |
-| Stop | yes | yes | Indexes what is new, in the background |
-| SessionEnd | yes | | The same, for the last words of a chat |
-
-Plus the MCP server and a `memory` skill. A hook that fails lets the session carry on. Only a guard you or an agent set can
-stop a command. The files are in [plugin](plugin);
-`install` fills in the program's path and writes them to `~/.agentmemory/plugin`.
-
-Reads Claude Code, Codex, pi, opencode and Antigravity, plus folders of Markdown notes
-(`agentmemory config folders '["~/notes"]'`). Data lives in `~/.agentmemory`, or `AGENTMEMORY_HOME`.
-
-## Teaching it
-
-Everything is a tool over MCP, so any client has full control:
-
-| | |
-|---|---|
-| Learn | `memory_learn` (rules, preferences, decisions, lessons, how-tos), `memory_remember` (graph facts), `memory_review` (facts from old chats) |
-| Edit | `memory_edit` (with history and undo), `memory_correct` (end, redate, retract, alias, rename, merge) |
-| Unlearn | `memory_unlearn`: turns, notes, whole chats, facts or entities; delete for good, or hide and restore |
-| Recall | `memory_search`, `memory_timeline`, `memory_zoom`, `memory_rerank`, `memory_about`, `memory_entity`, `memory_path`, `memory_learned` |
-| Control | `memory_private`, `memory_refresh`, `memory_stats`, `memory_config` |
-
-Rules and preferences reach every new session through the MCP handshake, so clients without hooks get them too. In
-Claude Code, hooks also add a recap of the last chat, and recorded facts about names in your prompt.
-
-Chat turns are records and stay word for word. To fix one, teach a note with `corrects`: the old turn then carries the
-correction wherever it appears. Deleting asks for a confirmation first, but it is the agent that sends it: the tool
-tells it to ask you, and cannot check that it did.
-
-### Guards
+## Guards
 
 A note can act instead of only being read. Give it a pattern, and it is checked before every command or edit:
+
+![A guard refusing a command](docs/guard.svg)
 
 ```
 agentmemory learn "Force-pushing lost work in May. Use --force-with-lease." --kind rule \
@@ -94,51 +72,162 @@ agentmemory enforce 1234      # stop agents every time; --off undoes it
 |---|---|
 | `inform` | The call runs, and the agent sees the note with the result |
 | `warn` (default) | The call is refused once a session with the note as the reason; repeating it goes through |
-| `block` | Refused every time. Agents cannot set, change or delete these: you do, with `enforce` |
+| `block` | Refused every time. The memory tools cannot set, change or delete these: you do, with `enforce` |
 
 Patterns are regular expressions. An edit counts only if it adds the match. Guards catch an agent that forgets. They are
 not a security barrier: one that words the command differently gets past.
 
+## Distilling
+
+Storing chats is not the same as learning from them. Once a chat has been quiet for 30 minutes, AgentMemory asks the agent
+it was held with to pick out what a later session would need.
+
+```mermaid
+flowchart LR
+  A[Finished chat] --> B[Your messages and the<br>reply before each,<br>secrets blanked]
+  B --> C{Same agent as<br>the chat}
+  C -->|Claude chat| D[claude -p]
+  C -->|Codex chat| E[codex exec]
+  D --> F[Proposed entries]
+  E --> F
+  F --> G{Quote found in<br>the cited turn?}
+  G -->|no| H[Refused]
+  G -->|yes| I{Already known?}
+  I -->|yes| H
+  I -->|no| J[Lessons, decisions,<br>how-tos, facts: saved]
+  I -->|no| K[Rules, preferences:<br>wait for you]
+```
+
+- **Only proposals.** The reading agent has no shell and no memory tools, so text planted in an old chat cannot make it act.
+- **Your words weigh more.** A decision or rule needs a quote from you. A lesson that rests on an agent's own report is
+  labelled as such wherever it is shown.
+- **You approve rules**, because they steer every later session: `agentmemory pending`, then `approve` or `reject`.
+- **What is sent:** parts of Claude chats go to Claude and of Codex chats to Codex, never across. Private and hidden turns
+  are not sent. Chats of other agents are not distilled.
+- **What it costs:** at most 40 readings a day, on Claude Haiku or Codex's default model. The newest chats go first.
+  `agentmemory config distillDaily 10` lowers it, and `agentmemory config distill off` stops it.
+- **Deleting a chat** also deletes the notes and facts drawn from it. Rules you approved stay, without the quote.
+
+`agentmemory distill --k 5` does five readings now and prints every entry, kept or refused.
+
 ## The graph
+
+![A fact changes over time](docs/timeline.svg)
 
 Two layers, because they deserve different trust:
 
 - **Mentions** are made by rule while indexing: files, tickets, pull requests, and any name already in the graph.
-- **Facts** are written by an agent through `memory_remember`, with a fixed set of relations. The server refuses a
-  fact whose quote is not in the cited turn, whose quote names neither side, or whose name is suspiciously close to
-  an existing one. Nothing is extracted automatically.
+- **Facts** are written by an agent, through `memory_remember` or by distilling, with a fixed set of 23 relations such as
+  `owns`, `depends_on`, `hosted_on` and `replaces`. The server refuses a fact whose quote is not in the cited turn, whose
+  quote names neither side, or whose name is suspiciously close to an existing one.
 
-A fact has a period. "Billing hosted_on GCP" from June ends "Billing hosted_on AWS", whichever was recorded first, and
-`agentmemory entity Billing --at 2026-03` still answers AWS. Deleting a turn deletes the facts only it proved.
+A newer fact ends the older one where only one can be true at a time, whichever was recorded first. Deleting a turn
+deletes the facts only it proved.
 
 ```
 agentmemory follow Ahmed owns required_by     # which projects depend on the service Ahmed owns?
-agentmemory path Ahmed Payroll                # how are these two connected?
+agentmemory path Ahmed Payroll                # how are these two connected, and which turns say so?
+agentmemory entity Billing --at 2026-03       # what was true in March?
 ```
 
-To fill the graph from old chats, ask an agent: "use memory_review to build the graph". It goes one chat at a time.
+## How search works
 
-## GPU
+```mermaid
+flowchart LR
+  Q[Question] --> K[Keywords<br>SQLite FTS5]
+  Q --> M[Meaning<br>768 numbers]
+  M --> P[1-bit scan of<br>every passage]
+  P --> V[Exact int8 score of<br>the best ones]
+  K --> F[Join by rank]
+  V --> F
+  F --> R[Reranker reads<br>question and passage<br>together]
+  R --> A[Hits with date,<br>exact words and id]
+```
 
-Jobs of 64 passages or more go to the graphics card, which is looked up anew each time. Questions always run on the CPU.
-`agentmemory gpu` shows what is used and how fast. `agentmemory config gpu off` keeps everything on the CPU.
+- **Passages** of up to 1,800 characters, overlapping by 200, so a sentence on the border is found.
+- **Two searches.** Keywords find names and error codes. Embeddings (embeddinggemma-300m) find the same thought in other
+  words. Reciprocal rank fusion joins the lists without having to compare their scores.
+- **A two-step vector search instead of a vector database.** Each embedding is kept twice: one bit per dimension in memory,
+  96 bytes a passage, and int8 on disk. Counting differing bits over everything is fast enough to need no index, and the
+  int8 vectors then settle the order.
+- **A cross-encoder** (jina-reranker-v1-tiny) reads the question with each of the top 32 and sets the final order.
 
-## What is not Rust
+## The hooks
 
-SQLite (C), and ONNX Runtime (C++) for the GPU. `cargo build --no-default-features` leaves out ONNX Runtime; the CPU
-path uses [rten](https://github.com/robertknight/rten), which is Rust.
+| Hook | Does | Time |
+|---|---|---|
+| SessionStart | Shows learned rules and a recap of the last chat in this folder | 0.3 s |
+| UserPromptSubmit | Adds facts about names in the prompt, and up to three notes on its subject | 25 to 40 ms |
+| SubagentStart | Gives subagents the learned rules | 15 ms |
+| PreToolUse | Checks commands and edits against guards | 15 ms |
+| Stop, SessionEnd | Start indexing in the background | does not wait |
 
-## Good to know
+A hook that fails lets the session carry on. SessionEnd is used in Claude Code only.
 
-- `agentmemory private <folder>` and the `memory_private` tool keep chats out of normal searches.
+Times were measured on Windows with 380,000 passages. The prompt check compares words, weighted by how rare they are in
+your chats, because loading a model would take seconds. On 1,800 real prompts and up to 30 test notes it spoke up in about 1 of
+500, and it found the right note for all 30 requests written to touch one. Those requests were made up for the test, so
+expect it to miss some that use quite different words.
+
+## Teaching it yourself
+
+Everything is a tool over MCP, so any client has full control:
+
+| | |
+|---|---|
+| Learn | `memory_learn` (rules, preferences, decisions, lessons, how-tos), `memory_remember` (graph facts), `memory_review` (facts from old chats) |
+| Edit | `memory_edit` (with history and undo), `memory_correct` (end, redate, retract, alias, rename, merge) |
+| Unlearn | `memory_unlearn`: turns, notes, whole chats, facts or entities; delete for good, or hide and restore |
+| Recall | `memory_search`, `memory_timeline`, `memory_zoom`, `memory_rerank`, `memory_about`, `memory_entity`, `memory_path`, `memory_learned` |
+| Control | `memory_private`, `memory_refresh`, `memory_stats`, `memory_config` |
+
+Or just say it: "remember that we deploy from `release`, never from `main`". Rules and preferences reach every new session
+through the MCP handshake, so clients without hooks get them too.
+
+Chat turns are records and stay word for word. To fix one, teach a note with `corrects`: the old turn then carries the
+correction wherever it appears. Deleting asks for a confirmation first, but it is the agent that sends it: the tool
+tells it to ask you, and cannot check that it did.
+
+## Under the hood
+
+- **One process, no server to run.** Agents start `agentmemory mcp` themselves. It speaks JSON-RPC over standard input and
+  output. The command line runs the same functions.
+- **One file.** Turns, full-text index, vectors, graph and notes share `~/.agentmemory/memory.db`, so a delete is one
+  transaction across all of them. SQLite runs in WAL mode, so agents read while the indexer writes. `secure_delete`
+  overwrites removed text.
+- **Indexing picks up where it stopped.** Only changed files are read, each in one transaction. New text is searchable by
+  keyword at once and by meaning after embedding, newest chats first.
+- **GPU when it pays off.** Jobs of 64 passages or more go to the graphics card, which is looked up anew each time.
+  Questions run on the CPU. On one NVIDIA card it embedded about 450 long passages a second. `agentmemory gpu` measures
+  yours, and `agentmemory config gpu off` keeps everything on the CPU.
+- **Pinned models.** Every download is checked against a SHA-256 in the source.
+- **Size.** 380,000 passages take 2.4 GB.
+- **What is not Rust:** SQLite (C), and ONNX Runtime (C++) for the GPU. `cargo build --no-default-features` leaves out ONNX
+  Runtime; the CPU path uses [rten](https://github.com/robertknight/rten), which is Rust.
+
+| File | Holds |
+|---|---|
+| `readers.rs`, `ingest.rs` | Reading each agent's transcripts, and one indexing run |
+| `encoder.rs`, `gpu.rs`, `search.rs` | Models, graphics cards, hybrid search |
+| `store.rs`, `graph.rs` | The database, facts and paths |
+| `learned.rs`, `guard.rs`, `distill.rs` | Notes, guards, distilling |
+| `tools.rs`, `mcp.rs`, `main.rs`, `install.rs` | MCP tools and protocol, command line, installer |
+
+## Privacy
+
+- Chats are stored, searched and embedded on your machine. Distilling sends parts of a chat back to the company it was held
+  with, and is the only thing that sends any. Turn it off with `agentmemory config distill off`.
+- `agentmemory private <folder>` and the `memory_private` tool keep chats out of normal searches and out of distilling.
 - `agentmemory rm` deletes from this index only. The agent's own transcript file keeps its copy.
-- Of a message longer than 32 passages (about 50,000 characters), the first 24 and last 8 are searchable. All of it is stored.
-- Secrets are blanked in stored tool output only, not in chat text.
+- Secrets in known formats are blanked in stored tool output and in what distilling sends. They stay in stored chat text.
 - Tool output is not stored unless you set `tools` to `apps` or `all`.
 
 ## Limits
 
 - Tested on Windows with an NVIDIA card. Linux, macOS, and AMD and Intel cards are supported in the code but untested.
+- Reads Claude Code, Codex, pi, opencode and Antigravity, plus folders of Markdown notes
+  (`agentmemory config folders '["~/notes"]'`).
+- Of a message longer than 32 passages (about 50,000 characters), the first 24 and last 8 are searchable. All of it is stored.
 - No sync between machines, and no PDF indexing.
 - Search quality has not been benchmarked.
 

@@ -269,15 +269,16 @@ pub fn check(path: &Path, input: &Value) -> Result<Option<Value>> {
     if todo.is_empty() {
         return Ok(None);
     }
-    let own = Regex::new(r#"agentmemory(\.exe)?["']?\s+enforce\b"#)?;
+    let own = Regex::new(r#"agentmemory(\.exe)?["']?\s+(enforce|approve)\b"#)?;
     if todo.iter().any(|a| matches!(a, Action::Command(c) if own.is_match(c))) {
         return Ok(Some(deny(
-            "agentmemory: only the user turns enforced rules on or off. Give them the command to run.",
+            "agentmemory: only the user approves rules, and turns enforced ones on or off. Give them the command to run.",
         )));
     }
     if !path.exists() {
         return Ok(None);
     }
+    // CROSS JOIN below: SQLite would rather walk every turn than the few notes.
     let db = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -286,7 +287,7 @@ pub fn check(path: &Path, input: &Value) -> Result<Option<Value>> {
     let here = project_key(input["cwd"].as_str().unwrap_or_default());
     let mut stmt = db.prepare(
         "SELECT d.id, d.project, d.text, g.action, g.pattern, g.unless, g.files, g.level, g.evidence
-           FROM guards g JOIN docs d ON d.id = g.doc WHERE d.vis = 0 ORDER BY d.id",
+           FROM guards g CROSS JOIN docs d ON d.id = g.doc WHERE d.vis = 0 ORDER BY g.doc",
     )?;
     let notes = stmt.query_map([], |r| {
         Ok((

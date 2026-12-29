@@ -363,7 +363,7 @@ fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn holds_quote(text: &str, quote: &str) -> bool {
+pub fn holds_quote(text: &str, quote: &str) -> bool {
     squash(text).contains(&squash(quote))
 }
 
@@ -1133,6 +1133,16 @@ pub fn facts_for(store: &Store, question: &str, vis: i64, limit: usize) -> Resul
 
 // ---- reviewing chats for facts ----
 
+/// The names the graph uses most in a project, so new facts reuse them.
+pub fn names_in(store: &Store, project: &str, vis: i64) -> Result<Vec<String>> {
+    let mut stmt = store.db.prepare(&format!(
+        "SELECT e.name || ' (' || e.kind || ')' FROM entities e JOIN mentions m ON m.entity = e.id JOIN docs d ON d.id = m.doc
+          WHERE e.found = 0 AND d.project = ?2 AND {SEEN} GROUP BY e.id ORDER BY count(*) DESC LIMIT 60"
+    ))?;
+    let names = stmt.query_map(params![vis, project], |r| r.get(0))?;
+    Ok(names.collect::<rusqlite::Result<_>>()?)
+}
+
 /// The next chat whose turns nobody has read for facts, with the names the graph already uses.
 pub fn next_review(store: &Store, projects: &[String], done: Option<(&str, i64)>, vis: i64) -> Result<Value> {
     let db = &store.db;
@@ -1180,13 +1190,7 @@ pub fn next_review(store: &Store, projects: &[String], done: Option<(&str, i64)>
         project = r.get(4)?;
         turns.push(json!({"id": through, "ts": r.get::<_, Option<String>>(1)?, "role": role, "text": shown}));
     }
-    let mut stmt = db.prepare(&format!(
-        "SELECT e.name || ' (' || e.kind || ')' FROM entities e JOIN mentions m ON m.entity = e.id JOIN docs d ON d.id = m.doc
-          WHERE e.found = 0 AND d.project = ?2 AND {SEEN} GROUP BY e.id ORDER BY count(*) DESC LIMIT 60"
-    ))?;
-    let names: Vec<String> = stmt
-        .query_map(params![vis, project], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+    let names = names_in(store, &project, vis)?;
     Ok(json!({
         "chats_waiting": waiting.len(), "project": project, "known_names": names, "turns": turns,
         "done": {"chat": session, "through": through},

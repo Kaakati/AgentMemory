@@ -3,6 +3,7 @@
 //! A learned note is an ordinary searchable row, so search, facts, privacy and removal all apply to it. Unlike a chat
 //! turn it can be edited, and every earlier wording is kept until the note is unlearned.
 
+use crate::distill;
 use crate::graph::{self, Matcher};
 use crate::guard;
 use crate::store::{Store, index_text, set_visibility};
@@ -10,6 +11,7 @@ use crate::text::{excerpt, now, redact, sha};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 pub const SCHEMA: &str = "
 CREATE TABLE learned(doc INTEGER PRIMARY KEY REFERENCES docs(id) ON DELETE CASCADE, kind TEXT NOT NULL,
@@ -38,7 +40,7 @@ pub struct Note {
 }
 
 impl Note {
-    fn check(&self) -> Result<()> {
+    pub fn check(&self) -> Result<()> {
         ensure!(!self.text.is_empty(), "text is empty");
         ensure!(
             self.text.len() <= MAX_CHARS,
@@ -58,7 +60,7 @@ impl Note {
 }
 
 fn load(db: &Connection, id: i64, vis: i64) -> Result<Note> {
-    let sql = "SELECT d.text, l.kind, l.always, d.project FROM learned l JOIN docs d ON d.id = l.doc WHERE d.id = ? AND d.vis <= ?";
+    let sql = "SELECT d.text, l.kind, l.always, d.project FROM learned l CROSS JOIN docs d ON d.id = l.doc WHERE d.id = ? AND d.vis <= ?";
     db.query_row(sql, [id, vis], |r| Ok(Note { text: r.get(0)?, kind: r.get(1)?, always: r.get(2)?, project: r.get(3)? })).optional()?.with_context(|| {
         format!("{id} is not a learned note. Chat turns stay word for word: learn a note with corrects: [{id}] instead, or unlearn the turn")
     })
@@ -213,6 +215,9 @@ pub fn show(store: &Store, id: i64, vis: i64) -> Result<Value> {
     if let Some(guard) = guard::show(&store.db, id)? {
         v["guard"] = guard;
     }
+    if let Some(origin) = distill::origin(&store.db, id)? {
+        v["learned_from"] = origin;
+    }
     if !history.is_empty() {
         v["earlier_wordings"] = json!(history);
     }
@@ -222,7 +227,7 @@ pub fn show(store: &Store, id: i64, vis: i64) -> Result<Value> {
 /// Ids of learned notes, newest first; `projects` empty means all.
 pub fn list(store: &Store, projects: &[String], kind: Option<&str>, vis: i64) -> Result<Vec<i64>> {
     let mut stmt = store.db.prepare(
-        "SELECT d.id, d.project FROM learned l JOIN docs d ON d.id = l.doc WHERE d.vis <= ?1 AND (?2 IS NULL OR l.kind = ?2)
+        "SELECT d.id, d.project FROM learned l CROSS JOIN docs d ON d.id = l.doc WHERE d.vis <= ?1 AND (?2 IS NULL OR l.kind = ?2)
           ORDER BY ifnull(l.edited_at, d.ts) DESC, d.id DESC",
     )?;
     let rows: Vec<(i64, String)> = stmt
@@ -250,10 +255,116 @@ pub fn applies(scope: &str, here: &str) -> bool {
     scope == EVERYWHERE || here == scope || here.starts_with(&format!("{scope}-"))
 }
 
+/// Words that say nothing about a request's subject.
+const FILLER: &str = " about add all also and any are back been before but can check code could create did does done \
+    each find fix for from get give going had has have here how into its just know let like look make more need new not \
+    now off one only our out over please really run see should show some still sure take than that the them then there \
+    these they thing this use using want was way were what when where which who why will with without work would yes you your ";
+/// How much of a request must point at a note. Set on 1,500 real prompts, of which it interrupts about 1 in 500, while
+/// all of 30 requests written to touch a note still bring it up.
+const ENOUGH: f64 = 3.5;
+
+/// Notes that share their subject with a request, best first. By words alone: a hook has no time to load a model.
+/// Notes shown at every start are left out, and each comes up once a session.
+pub fn related(
+    store: &Store,
+    project: Option<&str>,
+    request: &str,
+    session: &str,
+    max: usize,
+) -> Result<Vec<(i64, String)>> {
+    let db = &store.db;
+    let mut stmt = db.prepare(
+        "SELECT d.id, d.project, l.kind || iif(t.by_user = 0, ', an agent''s finding', ''), d.text
+           FROM learned l CROSS JOIN docs d ON d.id = l.doc LEFT JOIN distilled t ON t.doc = d.id
+          WHERE NOT l.always AND d.vis = 0 AND NOT EXISTS(SELECT 1 FROM shown s WHERE s.session = ? AND s.doc = d.id)",
+    )?;
+    let key = format!("prompt:{session}");
+    let rows = stmt.query_map([&key], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    })?;
+    let mut notes = HashMap::new();
+    for row in rows {
+        let (id, scope, kind, text) = row?;
+        if applies(&scope, project.unwrap_or_default()) {
+            notes.insert(id, (kind, text));
+        }
+    }
+    if notes.is_empty() {
+        return Ok(vec![]);
+    }
+    // A pasted log is not the request; what the user asks stands at one of the ends.
+    let head = &request[..request.floor_char_boundary(1500)];
+    let tail = &request[request
+        .ceil_char_boundary(request.len().saturating_sub(500))
+        .max(head.len())..];
+    let mut words: Vec<String> = [head, tail]
+        .iter()
+        .flat_map(|t| t.split(|c: char| !c.is_alphanumeric()))
+        .map(str::to_lowercase)
+        .filter(|w| w.chars().count() > 2 && !FILLER.contains(&format!(" {w} ")))
+        .collect();
+    words.sort();
+    // "test", "tests" and "testing" are one word.
+    words.dedup_by(|b, a| b.starts_with(a.as_str()) && (a.len() > 3 || a == b));
+
+    db.execute_batch("CREATE VIRTUAL TABLE IF NOT EXISTS temp.notes USING fts5(text, tokenize='porter unicode61'); DELETE FROM temp.notes;")?;
+    for (id, (_, text)) in &notes {
+        db.prepare_cached("INSERT INTO temp.notes(rowid, text) VALUES (?, ?)")?
+            .execute(params![id, text])?;
+    }
+    // A rare word tells more. Few passages say little about what is rare, hence the floor.
+    let all: i64 = db.query_row("SELECT ifnull(max(id), 0) FROM chunks", [], |r| r.get(0))?;
+    let all = all.max(2000) as f64;
+    let mut score: HashMap<i64, (usize, f64)> = HashMap::new();
+    for word in &words {
+        let quoted = format!("\"{word}\"");
+        let hits: Vec<i64> = db
+            .prepare_cached("SELECT rowid FROM temp.notes WHERE notes MATCH ?")?
+            .query_map([&quoted], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if hits.is_empty() {
+            continue;
+        }
+        let spread: i64 = db
+            .prepare_cached("SELECT count(*) FROM (SELECT 1 FROM fts WHERE fts MATCH ? LIMIT 40000)")?
+            .query_row([quoted], |r| r.get(0))?;
+        for id in hits {
+            let s = score.entry(id).or_default();
+            s.0 += 1;
+            s.1 += (all / (spread + 1) as f64).ln().max(0.0);
+        }
+    }
+    // A long prompt shares a few words with everything.
+    let long = (words.len().max(4) as f64).sqrt();
+    let mut best: Vec<_> = score
+        .into_iter()
+        .filter(|(_, (shared, weight))| *shared >= 2 && weight / long >= ENOUGH)
+        .collect();
+    best.sort_by(|(a, x), (b, y)| y.1.total_cmp(&x.1).then(a.cmp(b)));
+    best.truncate(max);
+    for (id, _) in &best {
+        db.execute("INSERT OR IGNORE INTO shown VALUES (?, ?, ?)", params![key, id, now()])?;
+    }
+    Ok(best
+        .into_iter()
+        .filter_map(|(id, _)| {
+            notes
+                .remove(&id)
+                .map(|(kind, text)| (id, format!("[{kind}] {}", excerpt(&text, None, 600))))
+        })
+        .collect())
+}
+
 /// The standing notes for a folder, as text for the start of a session. Never includes private ones.
 pub fn briefing(store: &Store, project: Option<&str>, max: usize) -> Result<String> {
     let mut stmt = store.db.prepare(
-        "SELECT d.id, l.kind, d.project, d.text FROM learned l JOIN docs d ON d.id = l.doc WHERE l.always AND d.vis = 0
+        "SELECT d.id, l.kind, d.project, d.text FROM learned l CROSS JOIN docs d ON d.id = l.doc WHERE l.always AND d.vis = 0
           ORDER BY l.kind <> 'rule', ifnull(l.edited_at, d.ts) DESC",
     )?;
     let mut rows = stmt.query([])?;

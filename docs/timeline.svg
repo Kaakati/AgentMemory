@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 332" width="960" height="332" role="img" aria-label="Billing was hosted on AWS until June and on GCP after; a question about March still answers AWS">
+<title>Billing was hosted on AWS until June and on GCP after; a question about March still answers AWS</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#a3aec2"/></marker></defs>
+<rect width="960" height="332" rx="12" fill="#12161f"/>
+<text x="32" y="40" font-size="16" fill="#e8ecf3" font-weight="600" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" xml:space="preserve">Where is Billing hosted?</text>
+<text x="32" y="62" font-size="14" fill="#a3aec2" font-weight="400" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" xml:space="preserve">A newer fact ends the older one. Both stay, with the words that prove them.</text>
+<path d="M150 104V252" stroke="#262e3d"/>
+<text x="150" y="96" font-size="13" fill="#a3aec2" font-weight="400" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" xml:space="preserve">Jan</text>
+<path d="M214 104V252" stroke="#262e3d"/>
+<text x="214" y="96" font-size="13" fill="#a3aec2" font-weight="400" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" xml:space="preserve">Feb</text>
+<path d="M278 104V252" stroke="#262e3d"/>
+<text x="278" y="96" font-size="13" fill="#a3aec2" font-weight="400" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" xml:space="preserve">Mar</text>
+<path d="M342 104V252" stroke="#262e3d"/>
+<text x="342" y="96" font-size="13" fill="#a3aec2" font-weight="400" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" xml:space="preserve">Apr</text>
+<path d="M406 104V252" stroke="#262e3d"/>
+<text x="406" y="96" font-size="13" fill="#a3aec2" font-weight="400" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" xml:space="preserve">May</text>
+<path d="M470 104V252" stroke="#262e3d"/>
+<text x="470" y="96" font-size="13" fill="#a3aec2" font-weight="400" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" xml:space="preserve">Jun</text>
+<path d="M534 104V252" stroke="#262e3d"/>
+<text x="534" y="96" font-size="13" fill="#a3aec2" font-weight="400" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" xml:space="preserve">Jul</text>
+<path d="M598 104V252" stroke="#262e3d"/>
+<text x="598" y="96" font-size="13" fill="#a3aec2" font-weight="400" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" xml:space="preserve">Aug</text>
+<path d="M662 104V252" stroke="#262e3d"/>
+<text x="662" y="96" font-size="13" fill="#a3aec2" font-weight="400" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" xml:space="preserve">Sep</text>
+<path d="M726 104V252" stroke="#262e3d"/>
+<text x="726" y="96" font-size="13" fill="#a3aec2" font-weight="400" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" xml:space="preserve">Oct</text>
+<path d="M790 104V252" stroke="#262e3d"/>
+<text x="790" y="96" font-size="13" fill="#a3aec2" font-weight="400" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" xml:space="preserve">Nov</text>
+<path d="M854 104V252" stroke="#262e3d"/>
+<text x="854" y="96" font-size="13" fill="#a3aec2" font-weight="400" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" xml:space="preserve">Dec</text>
+<text x="32" y="143" font-size="14" fill="#a3aec2" font-weight="400" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,Menlo,monospace" xml:space="preserve">hosted_on</text>
+<text x="32" y="219" font-size="14" fill="#a3aec2" font-weight="400" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,Menlo,monospace" xml:space="preserve">hosted_on</text>
+<rect x="150" y="116" width="320" height="44" rx="6" fill="#22405f"/>
+<text x="164" y="136" font-size="15" fill="#7cb7ff" font-weight="700" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" xml:space="preserve">AWS</text>
+<text x="164" y="153" font-size="12.5" fill="#e8ecf3" font-weight="400" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" xml:space="preserve">“Billing runs on AWS”, turn 812</text>
+<rect x="470" y="192" width="424" height="44" rx="6" fill="#1f4a36"/>
+<text x="484" y="212" font-size="15" fill="#7fd6a4" font-weight="700" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" xml:space="preserve">GCP</text>
+<text x="484" y="229" font-size="12.5" fill="#e8ecf3" font-weight="400" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" xml:space="preserve">“we moved Billing to GCP”, turn 4051</text>
+<path d="M470 160V192" stroke="#a3aec2" stroke-dasharray="4 3"/>
+<path d="M278 104V270" stroke="#f2c26b" stroke-width="2"/>
+<text x="278" y="290" font-size="13.5" fill="#f2c26b" font-weight="400" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Consolas,Menlo,monospace" xml:space="preserve">entity Billing --at 2026-03</text>
+<text x="278" y="311" font-size="14" fill="#e8ecf3" font-weight="600" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" xml:space="preserve">AWS</text>
+<path d="M790 104V270" stroke="#f2c26b" stroke-width="2"/>
+<text x="790" y="290" font-size="13.5" fill="#f2c26b" font-weight="400" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Consolas,Menlo,monospace" xml:space="preserve">entity Billing</text>
+<text x="790" y="311" font-size="14" fill="#e8ecf3" font-weight="600" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" xml:space="preserve">GCP</text>
+</svg>

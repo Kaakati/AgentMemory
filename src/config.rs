@@ -32,6 +32,8 @@ pub struct Config {
     pub tools: ToolOutput,
     pub redact_secrets: bool,
     pub gpu: Gpu,
+    pub distill: bool,
+    pub distill_daily: usize,
     pub folders: Vec<PathBuf>,
     pub ticket_prefixes: Vec<String>,
     /// Project key to checkout folder, for reading files and git history.
@@ -50,7 +52,7 @@ fn expand(path: &str, user: &Path) -> PathBuf {
 }
 
 /// The settings that `agentmemory config <name> <value>` can save.
-pub const SETTINGS: [(&str, &str); 8] = [
+pub const SETTINGS: [(&str, &str); 10] = [
     (
         "agents",
         "list of claude, codex, pi, opencode, antigravity; or \"all\" (default)",
@@ -76,12 +78,17 @@ pub const SETTINGS: [(&str, &str); 8] = [
         "repoRoots",
         "object from project key to checkout folder; usually learned from the chats",
     ),
+    (
+        "distill",
+        "let the agent a finished chat was held with read it for lessons, decisions and facts: on (default) or off",
+    ),
+    ("distillDaily", "how many such readings a day, default 40"),
     ("claudeHome", "Claude Code's folder, default ~/.claude"),
 ];
 
 /// The data folder an installed program sits in, as `<home>/bin/agentmemory` beside `<home>/plugin`. Codex starts MCP
 /// servers without the user's environment variables, so the variable alone would send them to another database.
-fn installed_home() -> Option<PathBuf> {
+pub fn installed_home() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let bin = exe.parent().filter(|b| b.ends_with("bin"))?;
     bin.parent()
@@ -159,6 +166,17 @@ impl Config {
                 "on" => Gpu::On,
                 "off" => Gpu::Off,
                 other => bail!("gpu must be auto, on or off, not {other:?}"),
+            },
+            distill: match raw.get("distill") {
+                None | Some(Value::Null | Value::Bool(true)) => true,
+                Some(Value::Bool(false)) => false,
+                Some(v) if v == "on" => true,
+                Some(v) if v == "off" => false,
+                Some(other) => bail!("distill must be on or off, not {other}"),
+            },
+            distill_daily: match raw.get("distillDaily") {
+                None | Some(Value::Null) => 40,
+                Some(v) => v.as_u64().context("distillDaily must be a number")? as usize,
             },
             folders: strings("folders")?.iter().map(|p| expand(p, user)).collect(),
             ticket_prefixes: strings("ticketPrefixes")?

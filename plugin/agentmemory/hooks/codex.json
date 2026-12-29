@@ -6,6 +6,9 @@
     "UserPromptSubmit": [
       { "hooks": [{ "type": "command", "command": "\"{{EXE}}\" hook prompt", "commandWindows": "& \"{{EXE}}\" hook prompt", "timeout": 5 }] }
     ],
+    "SubagentStart": [
+      { "hooks": [{ "type": "command", "command": "\"{{EXE}}\" hook subagent", "commandWindows": "& \"{{EXE}}\" hook subagent", "timeout": 5 }] }
+    ],
     "PreToolUse": [
       { "matcher": "Bash|apply_patch", "hooks": [{ "type": "command", "command": "\"{{EXE}}\" hook tool", "commandWindows": "& \"{{EXE}}\" hook tool", "timeout": 5 }] }
     ],

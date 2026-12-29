@@ -1,5 +1,6 @@
 //! The one database: turns, keyword index, vectors, privacy rules and the graph's tables.
 
+use crate::distill;
 use crate::encoder::DIM;
 use crate::graph;
 use crate::guard;
@@ -193,6 +194,7 @@ impl Store {
             ),
         }
         tx.execute_batch(guard::SCHEMA)?;
+        tx.execute_batch(distill::SCHEMA)?;
         tx.commit()?;
         Ok(Store {
             db,

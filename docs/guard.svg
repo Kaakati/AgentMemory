@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 342" width="960" height="342" role="img" aria-label="An agent runs git push --force, is refused with the lesson, and uses --force-with-lease instead">
+<title>An agent runs git push --force, is refused with the lesson, and uses --force-with-lease instead</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#a3aec2"/></marker></defs>
+<rect width="960" height="342" rx="12" fill="#12161f"/>
+<text x="32" y="38" font-size="15" fill="#e8ecf3" font-weight="600" text-anchor="start" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" xml:space="preserve">A lesson learned in May stops the same mistake later</text>
+<rect x="32" y="56" width="896" height="262" rx="8" fill="#0c0f16" stroke="#3a4559"/>
+<text x="56" y="92" font-size="15" fill="#e8ecf3" font-weight="600" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,Menlo,monospace" xml:space="preserve">$ git push --force</text>
+<text x="56" y="144" font-size="15" fill="#f2c26b" font-weight="600" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,Menlo,monospace" xml:space="preserve">Not run yet. This looks like something agentmemory holds a lesson about:</text>
+<text x="56" y="170" font-size="15" fill="#e8ecf3" font-weight="400" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,Menlo,monospace" xml:space="preserve">- Force-pushing lost work in May. Use --force-with-lease. (note 1234)</text>
+<text x="56" y="196" font-size="15" fill="#a3aec2" font-weight="400" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,Menlo,monospace" xml:space="preserve">If the lesson applies, do it another way. If it does not, say why and</text>
+<text x="56" y="222" font-size="15" fill="#a3aec2" font-weight="400" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,Menlo,monospace" xml:space="preserve">repeat the call: it will not be stopped again for this.</text>
+<text x="56" y="274" font-size="15" fill="#e8ecf3" font-weight="600" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,Menlo,monospace" xml:space="preserve">$ git push --force-with-lease</text>
+<text x="56" y="300" font-size="15" fill="#7fd6a4" font-weight="400" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,Menlo,monospace" xml:space="preserve">ok</text>
+</svg>

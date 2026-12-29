@@ -25,11 +25,15 @@ pub struct SweepLock(#[allow(dead_code)] File);
 
 /// `None` when another sweep still runs after `wait`.
 pub fn lock(cfg: &Config, wait: Duration) -> Result<Option<SweepLock>> {
+    lock_file(cfg, "sweep.lock", wait)
+}
+
+pub fn lock_file(cfg: &Config, name: &str, wait: Duration) -> Result<Option<SweepLock>> {
     let file = File::options()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(cfg.home.join("sweep.lock"))?;
+        .open(cfg.home.join(name))?;
     let start = Instant::now();
     loop {
         match file.try_lock() {

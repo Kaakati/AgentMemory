@@ -1,6 +1,7 @@
 //! What an agent can call. The command line runs the same functions, so both always agree.
 
 use crate::config::{self, Config, SETTINGS};
+use crate::distill;
 use crate::encoder::Encoder;
 use crate::graph;
 use crate::guard::{self, Guard};
@@ -540,12 +541,12 @@ impl Session {
         })
     }
 
-    fn matcher(&self) -> Result<graph::Matcher> {
+    pub fn matcher(&self) -> Result<graph::Matcher> {
         graph::Matcher::load(&self.store.db, &self.cfg.ticket_prefixes)
     }
 
     /// Embeds one note now, so the next question finds it. The next sweep repairs a failure.
-    fn embed(&mut self, id: i64) -> Result<Vec<Vec<f32>>> {
+    pub fn embed(&mut self, id: i64) -> Result<Vec<Vec<f32>>> {
         let waiting = self.store.waiting_of(id)?;
         let texts: Vec<&str> = waiting.iter().map(|(_, t)| t.as_str()).collect();
         if texts.is_empty() {
@@ -830,6 +831,7 @@ impl Session {
                 "files_tickets_prs": one("SELECT count(*) FROM entities WHERE found = 1")?,
                 "mentions": one("SELECT count(*) FROM mentions")?,
             },
+            "distill": distill::status(self)?,
             "last_sweep": self.store.meta("last_sweep")?,
             "database": {"path": self.cfg.db_path(), "megabytes": std::fs::metadata(self.cfg.db_path())?.len() >> 20},
         });
@@ -878,6 +880,21 @@ impl Session {
     /// What a new session should know: where the last chat in this folder stopped, and what is true of the project.
     pub fn briefing(&self, max: usize) -> Result<String> {
         learned::briefing(&self.store, self.project.as_deref(), max)
+    }
+
+    /// Notes on the subject of a prompt, so a known problem comes up before the work starts.
+    pub fn remind(&self, prompt: &str, session: &str) -> Result<String> {
+        let notes = learned::related(&self.store, self.project.as_deref(), prompt, session, 3)?;
+        if notes.is_empty() {
+            return Ok(String::new());
+        }
+        let lines: String = notes
+            .iter()
+            .map(|(id, text)| format!("- {text} (note {id})\n"))
+            .collect();
+        Ok(format!(
+            "Notes from agentmemory that may bear on this request:\n{lines}If one shows that the request would repeat a known problem or undo a decision, tell the user before doing it. Otherwise ignore them.\n"
+        ))
     }
 
     /// Recorded facts about the things a prompt names, for the hook that runs before each prompt.

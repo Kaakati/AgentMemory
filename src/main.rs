@@ -1,4 +1,5 @@
 mod config;
+mod distill;
 mod encoder;
 #[cfg(feature = "gpu")]
 mod gpu;
@@ -37,6 +38,8 @@ const HELP: &str = "agentmemory: search every chat with your coding agents, and 
                            --unless <regex>, --on edit, --files <regex>, --level inform|warn
   enforce <id>             make such a note stop agents every time; --off undoes it
   learned                  list the notes
+  distill                  read finished chats for lessons and facts now; --k <n> readings, --part for one per chat
+  pending                  rules found in your chats that wait for your answer: approve <id>..., reject <id>...
   edit <id> <text>         reword a note; --undo takes back the last edit
   stats                    what the index holds
   sweep                    index what is new; --seconds <n> limits embedding, --detach returns at once
@@ -65,7 +68,7 @@ struct Args {
     options: Map<String, Value>,
 }
 
-const FLAGS: [&str; 5] = ["undo", "detach", "yes", "off", "private"];
+const FLAGS: [&str; 7] = ["part", "distill", "undo", "detach", "yes", "off", "private"];
 const OPTIONS: [&str; 17] = [
     "kind", "project", "agent", "source", "since", "until", "sort", "k", "chat", "at", "seconds", "lines", "on",
     "match", "unless", "files", "level",
@@ -216,7 +219,44 @@ fn run() -> Result<()> {
             return mcp::serve(&mut session(cfg)?, stdin, std::io::stdout().lock());
         }
         "sweep" if options.contains_key("detach") => return detach_sweep(),
-        "sweep" => return sweep(cfg, options.get("seconds").and_then(Value::as_u64)),
+        "sweep" => {
+            let distill = options.contains_key("distill") && cfg.distill;
+            sweep(cfg.clone(), options.get("seconds").and_then(Value::as_u64))?;
+            return if distill {
+                distill_chats(cfg, None, false)
+            } else {
+                Ok(())
+            };
+        }
+        "distill" => {
+            let calls = options.get("k").and_then(Value::as_u64).unwrap_or(10);
+            return distill_chats(cfg, Some(calls as usize), options.contains_key("part"));
+        }
+        "pending" => {
+            let store = store::Store::open(&cfg.db_path())?;
+            let all = distill::proposals(&store.db)?;
+            for p in &all {
+                println!(
+                    "{}  [{}, {}] {}\n     you said: \"{}\"\n",
+                    p.id, p.note.kind, p.note.project, p.note.text, p.quote
+                );
+            }
+            println!(
+                "{} waiting. `agentmemory approve <id>...` or `reject <id>...`",
+                all.len()
+            );
+            return Ok(());
+        }
+        "approve" | "reject" => {
+            let mut session = session(cfg)?;
+            for id in ids()? {
+                match distill::settle(&mut session, id, command == "approve")? {
+                    Some(note) => println!("{id} approved: now note {note}, shown at the start of every session"),
+                    None => println!("{id} rejected"),
+                }
+            }
+            return Ok(());
+        }
         "hide" | "show" => return hide(cfg, &ids()?, command == "hide"),
         "enforce" => {
             let on = !options.contains_key("off");
@@ -241,6 +281,14 @@ fn run() -> Result<()> {
                 "5. Indexing your chats in the background; `{} stats` shows how far it is",
                 exe.display()
             );
+            if cfg.distill {
+                println!(
+                    "6. After that, finished chats are read for lessons, decisions and facts, up to {} readings a day.\n   \
+                     Each chat goes only to the agent it was held with, and uses that plan. Off: `{} config distill off`",
+                    cfg.distill_daily,
+                    exe.display()
+                );
+            }
             return detach(&exe);
         }
         "uninstall" => return install::uninstall(&cfg),
@@ -251,6 +299,30 @@ fn run() -> Result<()> {
     session.private |= private;
     let reply = session.call(tool, &args)?;
     println!("{}", reply.as_str().map_or_else(|| format!("{reply:#}"), str::to_owned));
+    Ok(())
+}
+
+/// `calls` is the user's own request; without it, the background keeps to the daily limit.
+fn distill_chats(cfg: Config, calls: Option<usize>, one_part: bool) -> Result<()> {
+    // Only an installed copy works by itself: one run from a build folder must not spend the user's plan.
+    if calls.is_none() && config::installed_home().is_none() {
+        return Ok(());
+    }
+    let Some(_lock) = ingest::lock_file(&cfg, "distill.lock", Duration::ZERO)? else {
+        println!("chats are being read already");
+        return Ok(());
+    };
+    let encoder = Box::new(LocalEncoder::new(&cfg.home, cfg.gpu));
+    let mut session = Session::open(cfg, encoder, None)?;
+    let calls = match calls {
+        Some(n) => n,
+        None => distill::allowance(&session)?,
+    };
+    let done = distill::run(&mut session, calls, one_part, &|line| println!("{line}"))?;
+    println!(
+        "{} readings: {} notes, {} facts, {} rules for you to judge, {} refused",
+        done.calls, done.notes, done.facts, done.proposed, done.refused
+    );
     Ok(())
 }
 
@@ -282,7 +354,7 @@ fn detach(exe: &Path) -> Result<()> {
         return Ok(());
     }
     let mut cmd = Command::new(exe);
-    cmd.arg("sweep")
+    cmd.args(["sweep", "--distill"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -320,6 +392,10 @@ fn keep_output_private() {
 }
 
 fn hook(event: &str) -> Result<()> {
+    // An agent that reads chats for this program must not start the program again.
+    if std::env::var_os("AGENTMEMORY_DISTILLING").is_some() {
+        return Ok(());
+    }
     let input: Value = serde_json::from_reader(std::io::stdin().lock()).unwrap_or_default();
     match event {
         "session-start" => {
@@ -331,6 +407,12 @@ fn hook(event: &str) -> Result<()> {
                 // Text of a private folder must not enter a chat unasked.
                 if !session.private {
                     print!("{}", session.briefing(12_000)?);
+                    let waiting = distill::proposals(&session.store.db)?.len();
+                    if waiting > 0 {
+                        println!(
+                            "agentmemory found {waiting} rules in past chats that only the user can approve: mention once that `agentmemory pending` lists them."
+                        );
+                    }
                     // A resumed or compacted chat already holds its own past.
                     if !matches!(input["source"].as_str(), Some("resume" | "compact")) {
                         print!("{}", session.recap(folder, input["session_id"].as_str())?);
@@ -345,7 +427,29 @@ fn hook(event: &str) -> Result<()> {
                 let encoder = Box::new(LocalEncoder::new(&cfg.home, cfg.gpu));
                 let session = Session::open(cfg, encoder, input["cwd"].as_str().map(Path::new))?;
                 if !session.private {
-                    print!("{}", session.recall(input["prompt"].as_str().unwrap_or_default())?);
+                    let prompt = input["prompt"].as_str().unwrap_or_default();
+                    print!("{}", session.recall(prompt)?);
+                    print!(
+                        "{}",
+                        session.remind(prompt, input["session_id"].as_str().unwrap_or_default())?
+                    );
+                }
+            }
+            Ok(())
+        }
+        "subagent" => {
+            let cfg = Config::load()?;
+            if cfg.db_path().exists() {
+                let encoder = Box::new(LocalEncoder::new(&cfg.home, cfg.gpu));
+                let session = Session::open(cfg, encoder, input["cwd"].as_str().map(Path::new))?;
+                let rules = if session.private {
+                    String::new()
+                } else {
+                    session.briefing(6000)?
+                };
+                if !rules.is_empty() {
+                    let reply = json!({"hookEventName": "SubagentStart", "additionalContext": rules});
+                    print!("{}", json!({"hookSpecificOutput": reply}));
                 }
             }
             Ok(())
@@ -800,6 +904,93 @@ mod tests {
         w.ok("memory_edit", json!({"id": id, "guard": {"match": "push"}}));
         w.ok("memory_unlearn", json!({"ids": [id], "how": "hide"}));
         assert_eq!(reason(&push("s3", "H:\\app")), None, "hidden notes are silent");
+    }
+
+    #[test]
+    fn distilled_entries_must_prove_themselves_and_go_with_their_chat() {
+        let mut w = World::new("distill");
+        let turns = [
+            (
+                "user",
+                "2026-01-10T10:00:00.000Z",
+                json!("We keep Billing on Postgres, not on MySQL. Always answer me in English."),
+            ),
+            (
+                "assistant",
+                "2026-01-10T10:01:00.000Z",
+                json!("The import failed because the CSV had a byte order mark; stripping it fixed the import."),
+            ),
+            ("user", "2026-01-10T10:02:00.000Z", json!("good")),
+        ];
+        w.chat("H--app--claude-worktrees-x", "s1", &turns);
+        w.ok("memory_refresh", json!({}));
+        let (read, _) = distill::part(&w.session.store.db, "s1").unwrap();
+        assert_eq!(read.len(), 3);
+        let (user, agent) = (
+            w.session.store.session("s1", 0, false, false).unwrap()[0].0,
+            w.session.store.session("s1", 0, false, false).unwrap()[1].0,
+        );
+        let note = |kind: &str, turn: i64, quote: &str, text: &str| json!({"kind": kind, "text": text, "turn": turn, "quote": quote, "everywhere": false, "replaces": 0});
+        let answer = json!({
+            "notes": [
+                note("decision", user, "We keep Billing on Postgres", "Billing stays on Postgres rather than MySQL."),
+                note("lesson", agent, "stripping it fixed the import", "Strip the byte order mark from CSV files before importing."),
+                note("rule", user, "Always answer me in English", "Always reply in English."),
+                note("decision", agent, "stripping it fixed the import", "Agents do not decide."),
+                note("lesson", user, "words nobody said", "Invented quote."),
+                note("lesson", 999, "good", "Invented turn."),
+            ],
+            "facts": [
+                {"subject": "Billing", "subject_kind": "service", "relation": "uses", "object": "Postgres", "object_kind": "technology", "turn": user, "quote": "We keep Billing on Postgres", "from": ""},
+                {"subject": "Billing", "subject_kind": "service", "relation": "uses", "object": "Oracle", "object_kind": "technology", "turn": user, "quote": "Billing on Oracle", "from": ""},
+            ],
+        });
+        let mut done = distill::Done::default();
+        distill::keep(
+            &mut w.session,
+            &answer,
+            &read,
+            "H--app--claude-worktrees-x",
+            &mut done,
+            &|_| (),
+        );
+        assert_eq!((done.notes, done.proposed, done.facts, done.refused), (2, 1, 1, 4));
+        let list = w.ok("memory_learned", json!({}));
+        assert_eq!(list["notes"], 2);
+        assert_eq!(
+            list["list"][0]["project"], "H--app",
+            "holds for the project, not only the worktree"
+        );
+
+        assert!(
+            w.session.briefing(6000).unwrap().is_empty(),
+            "a rule waits for the user"
+        );
+        let id = distill::proposals(&w.session.store.db).unwrap()[0].id;
+        distill::settle(&mut w.session, id, true).unwrap();
+        w.session.project = Some("H--app".into());
+        assert!(w.session.briefing(6000).unwrap().contains("English"));
+
+        w.ok("memory_unlearn", json!({"chat": user, "confirm": true}));
+        let left = w.ok("memory_learned", json!({}));
+        assert_eq!(left["notes"], 1, "only the approved rule outlives the chat: {left}");
+        assert_eq!(left["list"][0]["learned_from"]["quote"], "");
+    }
+
+    #[test]
+    fn a_request_brings_up_notes_on_its_subject_once() {
+        let mut w = World::new("remind");
+        w.ok("memory_learn", json!({"text": "Retrying the Stripe webhook without an idempotency key sent duplicate invoices.", "kind": "lesson"}));
+        let ask = "please add a retry to the stripe webhooks for failed invoices";
+        let other = "add a page that lists the invoices of a customer";
+        assert!(
+            w.session.remind(other, "s1").unwrap().is_empty(),
+            "one shared word is not a subject"
+        );
+        assert!(w.session.remind(ask, "s1").unwrap().contains("idempotency"));
+        assert!(w.session.remind(ask, "s1").unwrap().is_empty(), "once a session");
+        assert!(w.session.remind(ask, "s2").unwrap().contains("idempotency"));
+        assert!(w.session.remind(&"\u{e9}".repeat(3000), "s3").unwrap().is_empty());
     }
 
     #[test]

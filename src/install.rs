@@ -224,7 +224,7 @@ fn connect(agent: &str, cli: &Path, plugin: &Path) -> Result<()> {
 }
 
 /// The agent's command, including the `.cmd` files npm makes on Windows.
-fn program(name: &str) -> Option<PathBuf> {
+pub fn program(name: &str) -> Option<PathBuf> {
     let endings: &[&str] = if cfg!(windows) { &[".exe", ".cmd"] } else { &[""] };
     std::env::split_paths(&std::env::var_os("PATH")?)
         .flat_map(|d| endings.iter().map(move |e| d.join(format!("{name}{e}"))))
