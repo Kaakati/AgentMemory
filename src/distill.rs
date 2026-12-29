@@ -804,7 +804,7 @@ pub struct Proposal {
     pub id: i64,
     pub note: Note,
     pub quote: String,
-    turn: i64,
+    pub turn: i64,
 }
 
 pub fn proposals(db: &Connection) -> Result<Vec<Proposal>> {

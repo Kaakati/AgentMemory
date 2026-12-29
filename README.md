@@ -176,6 +176,34 @@ your chats, because loading a model would take seconds. On 1,800 real prompts an
 500, and it found the right note for all 30 requests written to touch one. Those requests were made up for the test, so
 expect it to miss some that use quite different words.
 
+## The web interface
+
+```sh
+agentmemory ui
+```
+
+opens your memory in the browser. The page is part of the program, and it runs until you press Ctrl+C.
+
+![Search: a question typed as asked, with known facts above the matching messages](docs/ui-search.png)
+
+| | |
+|---|---|
+| Search | Every chat by meaning and keyword, by project, agent and date. A hit opens in its chat, at that message |
+| Chats | Read any conversation, hide it from every agent, or delete it |
+| To approve | Rules found in your chats, with the words they came from. Approve or reject |
+| Notes | Write, edit, put away or delete notes, see earlier wordings, and set their guards |
+| Graph | What a name is linked to, since when and who said so, and how two names are connected |
+| System | How far indexing and distilling are, and their settings |
+
+<p><img src="docs/ui-notes.png" width="49%" alt="Notes, with a guard on one of the rules"> <img src="docs/ui-graph.png" width="49%" alt="Graph: one project and what it is linked to"></p>
+
+It listens on `127.0.0.1` only. The link carries a new random key for every run, which moves into a cookie that scripts
+cannot read and then leaves the address bar. Requests that another website caused are refused, and the page loads nothing
+from the internet. Any program running under your account can read the database file itself, with or without this page.
+
+The server is Rust with [Actix](https://actix.rs), the page is React with [shadcn/ui](https://ui.shadcn.com). The built page
+is in the repository, so installing needs no Node. After a change in `ui/src`, run `npm ci && npm run build` in `ui/`.
+
 ## Teaching it yourself
 
 Everything is a tool over MCP, so any client has full control:
@@ -197,7 +225,7 @@ tells it to ask you, and cannot check that it did.
 
 ## Under the hood
 
-- **One process, no server to run.** Agents start `agentmemory mcp` themselves. It speaks JSON-RPC over standard input and
+- **No server to keep running.** Agents start `agentmemory mcp` themselves. It speaks JSON-RPC over standard input and
   output. The command line runs the same functions.
 - **One file.** Turns, full-text index, vectors, graph and notes share `~/.agentmemory/memory.db`, so a delete is one
   transaction across all of them. SQLite runs in WAL mode, so agents read while the indexer writes. `secure_delete`
@@ -218,6 +246,7 @@ tells it to ask you, and cannot check that it did.
 | `encoder.rs`, `gpu.rs`, `search.rs` | Models, graphics cards, hybrid search |
 | `store.rs`, `graph.rs` | The database, facts and paths |
 | `learned.rs`, `guard.rs`, `distill.rs` | Notes, guards, distilling |
+| `web.rs`, `ui/` | The web interface: server and page |
 | `tools.rs`, `mcp.rs`, `main.rs`, `install.rs` | MCP tools and protocol, command line, installer |
 
 ## Privacy

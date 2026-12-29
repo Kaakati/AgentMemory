@@ -14,6 +14,7 @@ mod search;
 mod store;
 mod text;
 mod tools;
+mod web;
 
 use anyhow::{Context, Result, bail, ensure};
 use config::Config;
@@ -42,6 +43,7 @@ const HELP: &str = "agentmemory: search every chat with your coding agents, and 
   tidy                     find notes that repeat or replace each other; --yes puts them away
   pending                  rules found in your chats that wait for your answer: approve <id>..., reject <id>...
   edit <id> <text>         reword a note; --undo takes back the last edit
+  ui                       open the web interface in your browser; --port <n>, --quiet only prints the link
   stats                    what the index holds
   sweep                    index what is new; --seconds <n> limits embedding, --detach returns at once
   rm <id>...               delete turns from memory; --chat <id> forgets a whole chat; --yes skips the preview
@@ -69,10 +71,10 @@ struct Args {
     options: Map<String, Value>,
 }
 
-const FLAGS: [&str; 7] = ["part", "distill", "undo", "detach", "yes", "off", "private"];
-const OPTIONS: [&str; 17] = [
-    "kind", "project", "agent", "source", "since", "until", "sort", "k", "chat", "at", "seconds", "lines", "on",
-    "match", "unless", "files", "level",
+const FLAGS: [&str; 8] = ["quiet", "part", "distill", "undo", "detach", "yes", "off", "private"];
+const OPTIONS: [&str; 18] = [
+    "port", "kind", "project", "agent", "source", "since", "until", "sort", "k", "chat", "at", "seconds", "lines",
+    "on", "match", "unless", "files", "level",
 ];
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Args> {
@@ -89,7 +91,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args> {
             }
             Some(name) if OPTIONS.contains(&name) => {
                 let value = args.next().with_context(|| format!("--{name} needs a value"))?;
-                let number = ["k", "chat", "seconds", "lines"].contains(&name);
+                let number = ["k", "chat", "seconds", "lines", "port"].contains(&name);
                 out.options.insert(
                     name.into(),
                     if number {
@@ -218,6 +220,14 @@ fn run() -> Result<()> {
             detach_sweep()?;
             let stdin = std::io::stdin().lock();
             return mcp::serve(&mut session(cfg)?, stdin, std::io::stdout().lock());
+        }
+        "ui" => {
+            let port = options.get("port").and_then(Value::as_u64).map(u16::try_from);
+            return web::serve(
+                cfg,
+                port.transpose().context("a port is at most 65535")?,
+                !options.contains_key("quiet"),
+            );
         }
         "sweep" if options.contains_key("detach") => return detach_sweep(),
         "sweep" => {

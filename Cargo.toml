@@ -7,8 +7,10 @@ license = "Apache-2.0"
 description = "Local, verbatim memory for coding agents: search every chat, with a temporal knowledge graph, in one SQLite file."
 
 [dependencies]
+actix-web = { version = "4.25", default-features = false, features = ["cookies"] }
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+getrandom = "0.4"
 rayon = "1"
 regex = "1"
 rten = { version = "0.28", features = ["mmap"] }

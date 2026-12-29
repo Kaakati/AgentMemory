@@ -1,0 +1,143 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* The banner's palette: slate ground, blue for what you act on, green for what holds now, amber for what waits. */
+:root {
+  --radius: 0.5rem;
+  --background: #fcfdfe;
+  --foreground: #171d29;
+  --card: #ffffff;
+  --card-foreground: #171d29;
+  --popover: #ffffff;
+  --popover-foreground: #171d29;
+  --primary: #1f5fae;
+  --primary-foreground: #ffffff;
+  --secondary: #e9eef6;
+  --secondary-foreground: #232c3d;
+  --muted: #f0f3f8;
+  --muted-foreground: #556078;
+  --accent: #e4ecf8;
+  --accent-foreground: #171d29;
+  --destructive: #b3332d;
+  --border: #dbe1eb;
+  --input: #c6cfdd;
+  --ring: #3f7fcf;
+  --good: #1d7347;
+  --wait: #8a5a00;
+  --mark: #ffe6ad;
+  --sidebar: #f1f4f9;
+  --sidebar-foreground: #3a4559;
+  --sidebar-primary: #1f5fae;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #dde7f5;
+  --sidebar-accent-foreground: #171d29;
+  --sidebar-border: #dbe1eb;
+  --sidebar-ring: #3f7fcf;
+}
+
+.dark {
+  --background: #12161f;
+  --foreground: #e8ecf3;
+  --card: #181e2a;
+  --card-foreground: #e8ecf3;
+  --popover: #1c2330;
+  --popover-foreground: #e8ecf3;
+  --primary: #7cb7ff;
+  --primary-foreground: #0d1524;
+  --secondary: #263043;
+  --secondary-foreground: #e8ecf3;
+  --muted: #1c2330;
+  --muted-foreground: #a3aec2;
+  --accent: #243049;
+  --accent-foreground: #e8ecf3;
+  --destructive: #ff8f8a;
+  --border: #2a3345;
+  --input: #3a4559;
+  --ring: #7cb7ff;
+  --good: #7fd6a4;
+  --wait: #f2c26b;
+  --mark: #5a4617;
+  --sidebar: #0e121a;
+  --sidebar-foreground: #b6c0d2;
+  --sidebar-primary: #7cb7ff;
+  --sidebar-primary-foreground: #0d1524;
+  --sidebar-accent: #1f293b;
+  --sidebar-accent-foreground: #ffffff;
+  --sidebar-border: #222a3a;
+  --sidebar-ring: #7cb7ff;
+}
+
+@theme inline {
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-good: var(--good);
+  --color-wait: var(--wait);
+  --color-mark: var(--mark);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    scrollbar-color: var(--input) transparent;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    caret-color: var(--primary);
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--primary) 30%, transparent);
+  }
+  h1 {
+    @apply text-xl font-semibold tracking-tight text-balance;
+  }
+  h2 {
+    @apply text-base font-semibold;
+  }
+  a {
+    text-underline-offset: 3px;
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 1ms !important;
+      transition-duration: 1ms !important;
+    }
+  }
+}
