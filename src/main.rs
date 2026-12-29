@@ -139,6 +139,10 @@ fn run() -> Result<()> {
     let Args { words, mut options } = parse(words)?;
     let cfg = Config::load()?;
     let ids = || {
+        anyhow::ensure!(
+            !words.is_empty(),
+            "{command} needs at least one id; see agentmemory help"
+        );
         words
             .iter()
             .map(|w| w.parse::<i64>().with_context(|| format!("{w:?} is not an id")))
