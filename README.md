@@ -8,14 +8,15 @@ keep on disk, stores them word for word, and answers over MCP or the command lin
 - **A graph of dated facts** next to it: who owns what, what depends on what, what was true when. Every fact quotes
   the turn that proves it.
 
-A Rust rewrite of [memhole](https://github.com/nanafy/memhole) (Apache-2.0), with the graph added. Everything runs
-locally; the only network use is downloading the models.
+Everything runs locally; the only network use is downloading the models.
 
 ## Install
 
-Needs [Rust](https://rustup.rs). From this folder:
+Needs [Rust](https://rustup.rs) 1.94 or newer.
 
 ```
+git clone https://github.com/Kaakati/AgentMemory
+cd AgentMemory
 powershell -ExecutionPolicy Bypass -File install.ps1     # Windows
 ./install.sh                                             # Linux, macOS
 ```
@@ -113,6 +114,12 @@ path uses [rten](https://github.com/robertknight/rten), which is Rust.
 - Secrets are blanked in stored tool output only, not in chat text.
 - Tool output is not stored unless you set `tools` to `apps` or `all`.
 
-Not carried over from memhole: sync between machines, the Hermes reader, PDFs, repeated-ask detection, recovery of
-prompts from `history.jsonl`, sentence-level vectors, forgetting part of a chat, scrubbing transcript files, and the
-editor panes and footers. memhole's published benchmark scores do not apply here; this rewrite has not been benchmarked.
+## Limits
+
+- Tested on Windows with an NVIDIA card. Linux, macOS, and AMD and Intel cards are supported in the code but untested.
+- No sync between machines, and no PDF indexing.
+- Search quality has not been benchmarked.
+
+## Licence
+
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
