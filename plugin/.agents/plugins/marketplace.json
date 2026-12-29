@@ -1,0 +1,10 @@
+{
+  "name": "agentmemory",
+  "plugins": [
+    {
+      "name": "agentmemory",
+      "source": "./agentmemory",
+      "description": "Remembers every chat with your coding agents, on this machine"
+    }
+  ]
+}

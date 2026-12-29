@@ -1,0 +1,721 @@
+mod config;
+mod encoder;
+#[cfg(feature = "gpu")]
+mod gpu;
+mod graph;
+mod ingest;
+mod install;
+mod learned;
+mod mcp;
+mod readers;
+mod search;
+mod store;
+mod text;
+mod tools;
+
+use anyhow::{Context, Result, bail, ensure};
+use config::Config;
+use encoder::LocalEncoder;
+use serde_json::{Map, Value, json};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+use tools::Session;
+
+const HELP: &str = "agentmemory: search every chat with your coding agents, and a graph of what they established
+
+  search <question>        --project --agent --source --since --until --sort --k
+  timeline <question>...   one dated line per turn; or --chat <id>
+  zoom <id>...             turns in full, with the turns around a single one
+  about <file|ticket|#pr>  --project
+  entity <name>            what is true of a person, service or project; --at <date>
+  path <from> <to>         how two things are connected; --at <date>
+  follow <from> <relation>...
+  learn <text>             teach a note; --kind rule|preference|decision|lesson|howto|fact --project here
+  learned                  list the notes
+  edit <id> <text>         reword a note; --undo takes back the last edit
+  stats                    what the index holds
+  sweep                    index what is new; --seconds <n> limits embedding, --detach returns at once
+  rm <id>...               delete turns from memory; --chat <id> forgets a whole chat; --yes skips the preview
+  hide <id> | show <id>    keep a turn out of every search, or bring it back
+  private <folder>         keep a folder's chats out of normal searches; --off undoes it
+  config [name value]      show settings, or save one
+  install                  set everything up: graphics card, models, Claude Code and Codex; --agent <one> for one
+  uninstall                disconnect the agents; the memory stays
+  gpu                      show which graphics card is used and how fast
+  mcp                      run the MCP server
+  call <tool> <json>       call any MCP tool
+
+  --private also shows private turns. Data lives in ~/.agentmemory, or AGENTMEMORY_HOME.";
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("agentmemory: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+/// Command line words: positions, and `--name value` pairs. A flag takes no value.
+struct Args {
+    words: Vec<String>,
+    options: Map<String, Value>,
+}
+
+const FLAGS: [&str; 5] = ["undo", "detach", "yes", "off", "private"];
+const OPTIONS: [&str; 12] = [
+    "kind", "project", "agent", "source", "since", "until", "sort", "k", "chat", "at", "seconds", "lines",
+];
+
+fn parse(args: impl Iterator<Item = String>) -> Result<Args> {
+    let mut out = Args {
+        words: vec![],
+        options: Map::new(),
+    };
+    let mut args = args.peekable();
+    while let Some(arg) = args.next() {
+        match arg.strip_prefix("--") {
+            Some("") => out.words.extend(args.by_ref()),
+            Some(name) if FLAGS.contains(&name) => {
+                out.options.insert(name.into(), json!(true));
+            }
+            Some(name) if OPTIONS.contains(&name) => {
+                let value = args.next().with_context(|| format!("--{name} needs a value"))?;
+                let number = ["k", "chat", "seconds", "lines"].contains(&name);
+                out.options.insert(
+                    name.into(),
+                    if number {
+                        json!(
+                            value
+                                .parse::<i64>()
+                                .with_context(|| format!("--{name} takes a number"))?
+                        )
+                    } else {
+                        json!(value)
+                    },
+                );
+            }
+            Some(name) => bail!("no option --{name}; see agentmemory help"),
+            None => out.words.push(arg),
+        }
+    }
+    Ok(out)
+}
+
+fn session(cfg: Config) -> Result<Session> {
+    let encoder = Box::new(LocalEncoder::new(&cfg.home, cfg.gpu));
+    Session::open(cfg, encoder, std::env::current_dir().ok().as_deref())
+}
+
+fn run() -> Result<()> {
+    let mut words = std::env::args().skip(1);
+    let command = words.next().unwrap_or_else(|| "help".into());
+    if matches!(command.as_str(), "help" | "--help" | "-h") {
+        println!("{HELP}");
+        return Ok(());
+    }
+    if matches!(command.as_str(), "version" | "--version" | "-V") {
+        println!("agentmemory {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if command == "hook" {
+        // A hook that fails would get in the way of the user's session.
+        if let Err(e) = hook(&words.next().unwrap_or_default()) {
+            eprintln!("agentmemory: {e:#}");
+        }
+        return Ok(());
+    }
+    let Args { words, mut options } = parse(words)?;
+    let cfg = Config::load()?;
+    let ids = || {
+        words
+            .iter()
+            .map(|w| w.parse::<i64>().with_context(|| format!("{w:?} is not an id")))
+            .collect::<Result<Vec<_>>>()
+    };
+    let first = || {
+        words
+            .first()
+            .context("something is missing after the command; see agentmemory help")
+    };
+    let private = options.remove("private").is_some();
+    let set = |mut options: Map<String, Value>, key: &str, value: Value| {
+        options.insert(key.into(), value);
+        Value::Object(options)
+    };
+    let (tool, args) = match command.as_str() {
+        "search" => ("memory_search", set(options, "query", json!(words.join(" ")))),
+        "timeline" => ("memory_timeline", set(options, "queries", json!(words))),
+        "zoom" if words.len() == 1 => ("memory_zoom", json!({"id": ids()?[0]})),
+        "zoom" => ("memory_zoom", json!({"ids": ids()?})),
+        "about" => ("memory_about", set(options, "identifier", json!(first()?))),
+        "entity" => ("memory_entity", set(options, "name", json!(words.join(" ")))),
+        "path" => {
+            ensure!(words.len() == 2, "path takes two names; quote a name with spaces");
+            (
+                "memory_path",
+                set(options, "to", json!(words[1]))
+                    .as_object_mut()
+                    .map(|o| set(std::mem::take(o), "from", json!(words[0])))
+                    .unwrap_or_default(),
+            )
+        }
+        "follow" => {
+            let from = json!(first()?);
+            (
+                "memory_path",
+                set(options, "steps", json!(words[1..]))
+                    .as_object_mut()
+                    .map(|o| set(std::mem::take(o), "from", from))
+                    .unwrap_or_default(),
+            )
+        }
+        "learn" => ("memory_learn", set(options, "text", json!(words.join(" ")))),
+        "edit" if options.contains_key("undo") => ("memory_edit", json!({"id": ids()?[0], "undo": true})),
+        "edit" => {
+            ensure!(words.len() > 1, "edit takes the id of a note and its new text");
+            let id = words[0].parse::<i64>().context("edit takes the id of a note first")?;
+            ("memory_edit", json!({"id": id, "text": words[1..].join(" ")}))
+        }
+        "learned" => ("memory_learned", Value::Object(options)),
+        "stats" => ("memory_stats", json!({})),
+        "rm" => {
+            let mut args = json!({"confirm": options.contains_key("yes")});
+            match options.get("chat") {
+                Some(chat) => args["chat"] = chat.clone(),
+                None => args["ids"] = json!(ids()?),
+            }
+            ("memory_unlearn", args)
+        }
+        "config" if words.is_empty() => ("memory_config", json!({})),
+        "config" => (
+            "memory_config",
+            json!({"setting": words[0], "value": words.get(1).context("the value is missing")?}),
+        ),
+        "call" => (
+            "",
+            serde_json::from_str(words.get(1).map_or("{}", String::as_str)).context("the arguments are not JSON")?,
+        ),
+        "mcp" => {
+            detach_sweep()?;
+            let stdin = std::io::stdin().lock();
+            return mcp::serve(&mut session(cfg)?, stdin, std::io::stdout().lock());
+        }
+        "sweep" if options.contains_key("detach") => return detach_sweep(),
+        "sweep" => return sweep(cfg, options.get("seconds").and_then(Value::as_u64)),
+        "hide" | "show" => return hide(cfg, &ids()?, command == "hide"),
+        "private" => return private_folder(cfg, first()?, !options.contains_key("off")),
+        "gpu" => return install::speed(&LocalEncoder::new(&cfg.home, cfg.gpu)),
+        "install" => {
+            let exe = install::install(&cfg, options.get("agent").and_then(Value::as_str))?;
+            println!(
+                "5. Indexing your chats in the background; `{} stats` shows how far it is",
+                exe.display()
+            );
+            return detach(&exe);
+        }
+        "uninstall" => return install::uninstall(&cfg),
+        other => bail!("no command {other:?}; see agentmemory help"),
+    };
+    let tool = if tool.is_empty() { first()?.as_str() } else { tool };
+    let mut session = session(cfg)?;
+    session.private |= private;
+    let reply = session.call(tool, &args)?;
+    println!("{}", reply.as_str().map_or_else(|| format!("{reply:#}"), str::to_owned));
+    Ok(())
+}
+
+fn sweep(cfg: Config, seconds: Option<u64>) -> Result<()> {
+    let Some(lock) = ingest::lock(&cfg, Duration::ZERO)? else {
+        println!("another sweep is running");
+        return Ok(());
+    };
+    let mut store = store::Store::open(&cfg.db_path())?;
+    let encoder = LocalEncoder::new(&cfg.home, cfg.gpu);
+    let done = ingest::sweep(&mut store, &cfg, &encoder, seconds.map(Duration::from_secs), &lock)?;
+    println!(
+        "{} files read, {} turns added, {} passages embedded, {} waiting",
+        done.files, done.added, done.embedded, done.waiting
+    );
+    for f in done.failed.iter().take(5) {
+        println!("could not read: {f}");
+    }
+    Ok(())
+}
+
+/// Starts a sweep that outlives this process. If one is already running, the new one sees its lock and leaves.
+fn detach_sweep() -> Result<()> {
+    detach(&std::env::current_exe()?)
+}
+
+fn detach(exe: &Path) -> Result<()> {
+    if std::env::var_os("AGENTMEMORY_NO_SWEEP").is_some() {
+        return Ok(());
+    }
+    let mut cmd = Command::new(exe);
+    cmd.arg("sweep")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // No window, its own process group, below normal priority.
+        cmd.creation_flags(0x0800_0000 | 0x0000_0200 | 0x0000_4000);
+    }
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    cmd.spawn().context("starting the background sweep")?;
+    Ok(())
+}
+
+fn hook(event: &str) -> Result<()> {
+    let input: Value = serde_json::from_reader(std::io::stdin().lock()).unwrap_or_default();
+    match event {
+        "session-start" => {
+            let folder = input["cwd"].as_str().context("the hook input names no cwd")?;
+            let cfg = Config::load()?;
+            if cfg.db_path().exists() {
+                let encoder = Box::new(LocalEncoder::new(&cfg.home, cfg.gpu));
+                let session = Session::open(cfg, encoder, Some(Path::new(folder)))?;
+                // Text of a private folder must not enter a chat unasked.
+                if !session.private {
+                    print!("{}", session.briefing(12_000)?);
+                    // A resumed or compacted chat already holds its own past.
+                    if !matches!(input["source"].as_str(), Some("resume" | "compact")) {
+                        print!("{}", session.recap(folder, input["session_id"].as_str())?);
+                    }
+                }
+            }
+            detach_sweep()
+        }
+        "prompt" => {
+            let cfg = Config::load()?;
+            if cfg.db_path().exists() {
+                let encoder = Box::new(LocalEncoder::new(&cfg.home, cfg.gpu));
+                let session = Session::open(cfg, encoder, input["cwd"].as_str().map(Path::new))?;
+                if !session.private {
+                    print!("{}", session.recall(input["prompt"].as_str().unwrap_or_default())?);
+                }
+            }
+            Ok(())
+        }
+        "stop" => detach_sweep(),
+        other => bail!("no hook {other:?}"),
+    }
+}
+
+fn hide(cfg: Config, ids: &[i64], hidden: bool) -> Result<()> {
+    let mut store = store::Store::open(&cfg.db_path())?;
+    for id in ids {
+        let doc = store
+            .doc(*id, store::HIDDEN)?
+            .with_context(|| format!("no turn with id {id}"))?;
+        store.set_rule("hidden", &doc.hash, hidden)?;
+    }
+    println!(
+        "{} turn(s) {}",
+        ids.len(),
+        if hidden { "hidden" } else { "shown again" }
+    );
+    Ok(())
+}
+
+fn private_folder(cfg: Config, folder: &str, on: bool) -> Result<()> {
+    let folder = std::path::absolute(folder)?;
+    let mut store = store::Store::open(&cfg.db_path())?;
+    let key = text::project_key(folder.to_string_lossy().trim_end_matches(['/', '\\']));
+    let changed = store.set_rule("private_project", &key, on)?;
+    println!(
+        "{} is {}; {changed} turn(s) changed",
+        folder.display(),
+        if on { "private" } else { "no longer private" }
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use encoder::{DIM, Encoder};
+
+    /// Embeds words by hashing them, so texts that share words are near each other.
+    struct Words;
+
+    impl Encoder for Words {
+        fn embed_query(&self, q: &str) -> Result<Vec<f32>> {
+            let mut v = vec![-0.01; DIM];
+            for w in text::name_words(q) {
+                let h = usize::from_str_radix(&text::sha(&w)[..8], 16)?;
+                (0..24).for_each(|i| v[(h.wrapping_mul(i * 2 + 1)) % DIM] += 1.0);
+            }
+            encoder::normalize(&mut v);
+            Ok(v)
+        }
+        fn embed_docs(&self, docs: &[&str]) -> Result<Vec<Vec<f32>>> {
+            docs.iter().map(|d| self.embed_query(d)).collect()
+        }
+        fn rerank(&self, q: &str, docs: &[&str]) -> Result<Vec<f32>> {
+            let q = text::name_words(q);
+            Ok(docs
+                .iter()
+                .map(|d| text::name_words(d).iter().filter(|w| q.contains(w)).count() as f32)
+                .collect())
+        }
+    }
+
+    struct World {
+        dir: std::path::PathBuf,
+        session: Session,
+    }
+
+    impl World {
+        fn new(name: &str) -> World {
+            let dir = std::env::temp_dir().join(format!("agentmemory-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let raw = json!({"agents": ["claude"], "tools": "all", "claudeHome": dir.join("claude"), "folders": [dir.join("notes")]});
+            let cfg = Config::from_value(dir.clone(), &dir, raw.as_object().unwrap()).unwrap();
+            World {
+                session: Session::open(cfg, Box::new(Words), None).unwrap(),
+                dir,
+            }
+        }
+
+        fn chat(&self, project: &str, id: &str, turns: &[(&str, &str, Value)]) {
+            let path = self.dir.join(format!("claude/projects/{project}/{id}.jsonl"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let lines: String = turns
+                .iter()
+                .enumerate()
+                .map(|(i, (role, ts, content))| format!("{}\n", json!({"type": role, "uuid": format!("{id}-{i}"), "sessionId": id, "timestamp": ts, "message": {"content": content}})))
+                .collect();
+            std::fs::write(path, lines).unwrap();
+        }
+
+        /// Speaks to the server as a client would.
+        fn call(&mut self, tool: &str, args: Value) -> (bool, Value) {
+            let request =
+                json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}});
+            let mut out = Vec::new();
+            mcp::serve(&mut self.session, format!("{request}\n").as_bytes(), &mut out).unwrap();
+            let reply: Value = serde_json::from_slice(&out).unwrap();
+            let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+            (
+                reply["result"]["isError"] != true,
+                serde_json::from_str(text).unwrap_or_else(|_| json!(text)),
+            )
+        }
+
+        fn ok(&mut self, tool: &str, args: Value) -> Value {
+            let (ok, v) = self.call(tool, args);
+            assert!(ok, "{tool}: {v}");
+            v
+        }
+
+        fn found(&mut self, query: &str) -> Vec<String> {
+            let v = self.ok("memory_search", json!({"query": query}));
+            v["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|h| h["text"].as_str().unwrap().to_owned())
+                .collect()
+        }
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn a_chat_becomes_searchable_linked_and_removable() {
+        let mut w = World::new("whole");
+        w.chat("H--app", "s1", &[
+            ("user", "2026-01-10T10:00:00.000Z", json!("Ahmed owns the Ledger service. Uploads over 1 MB fail with a 413")),
+            ("assistant", "2026-01-10T10:01:00.000Z", json!([{"type": "text", "text": "Raise client_max_body_size in nginx"}, {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "nginx -t"}}])),
+            ("user", "2026-01-10T10:02:00.000Z", json!([{"type": "tool_result", "tool_use_id": "t1", "content": "syntax is ok zebra"}])),
+        ]);
+        w.chat(
+            "H--other",
+            "s2",
+            &[("user", "2026-02-10T10:00:00.000Z", json!("Checkout depends on Ledger"))],
+        );
+        let done = w.ok("memory_refresh", json!({}));
+        assert_eq!(
+            (done["new_turns"].as_i64(), done["embedded"].as_i64()),
+            (Some(4), Some(4))
+        );
+        assert_eq!(w.ok("memory_refresh", json!({}))["new_turns"], 0);
+
+        assert!(
+            w.found("413 uploads")[0].contains("client_max_body_size") || w.found("413 uploads")[0].contains("413")
+        );
+        assert!(
+            w.found("zebra").iter().all(|t| !t.contains("zebra")),
+            "tool output stays in its own lane"
+        );
+        assert_eq!(
+            w.ok("memory_search", json!({"query": "zebra", "source": "tool"}))["hits"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let scoped = w.ok(
+            "memory_search",
+            json!({"query": "Ledger", "project": "other", "since": "2026-02"}),
+        );
+        assert_eq!(scoped["hits"].as_array().unwrap().len(), 1);
+        let (id, checkout) = (
+            w.ok("memory_search", json!({"query": "Ahmed owns", "k": 1}))["hits"][0]["id"].clone(),
+            scoped["hits"][0]["id"].clone(),
+        );
+
+        let facts = w.ok("memory_remember", json!({"facts": [
+            {"subject": "Ahmed", "subject_kind": "person", "relation": "owns", "object": "Ledger", "object_kind": "service", "evidence": id, "quote": "Ahmed owns the Ledger service"},
+            {"subject": "Checkout", "subject_kind": "project", "relation": "depends_on", "object": "Ledger", "evidence": checkout, "quote": "Checkout depends on Ledger"},
+            {"subject": "Ahmed", "relation": "owns", "object": "Checkout", "evidence": id, "quote": "Ahmed owns Checkout"}]}));
+        assert_eq!(
+            (facts["recorded"].as_i64(), facts["refused"].as_i64()),
+            (Some(2), Some(1)),
+            "{facts}"
+        );
+        let answer = w.ok(
+            "memory_path",
+            json!({"from": "Ahmed", "steps": ["owns", "required_by"]}),
+        );
+        assert_eq!(answer["results"][0]["name"], "Checkout");
+        assert_eq!(
+            w.ok("memory_search", json!({"query": "who has Ledger?"}))["facts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        let preview = w.ok("memory_unlearn", json!({"chat": id}));
+        assert_eq!(preview["would_remove"], 3);
+        assert_eq!(
+            w.ok("memory_unlearn", json!({"chat": id, "confirm": true}))["removed"],
+            3
+        );
+        assert_eq!(
+            w.ok("memory_refresh", json!({}))["new_turns"],
+            0,
+            "a forgotten chat stays gone"
+        );
+        assert!(w.found("413 uploads").iter().all(|t| !t.contains("413")));
+        assert_eq!(
+            w.ok("memory_path", json!({"from": "Checkout", "steps": ["depends_on"]}))["found"],
+            1
+        );
+        assert!(!w.call("memory_entity", json!({"name": "Ahmed"})).0);
+        // The words must be gone from the files too, not only from the answers.
+        for file in ["memory.db", "memory.db-wal"] {
+            let bytes = std::fs::read(w.dir.join(file)).unwrap_or_default();
+            assert!(
+                !bytes.windows(20).any(|b| b == b"client_max_body_size"),
+                "{file} still holds removed text"
+            );
+        }
+    }
+
+    #[test]
+    fn private_turns_need_private_mode() {
+        let mut w = World::new("private");
+        w.chat("H--app", "s1", &[
+            ("user", "2026-01-10T10:00:00.000Z", json!("deploy the walrus service")),
+            ("user", "2026-01-10T10:05:00.000Z", json!("my doctor called about the walrus")),
+            ("assistant", "2026-01-10T10:05:10.000Z", json!([{"type": "tool_use", "id": "t1", "name": "mcp__agentmemory__memory_private", "input": {"action": "start"}}])),
+            ("assistant", "2026-01-10T10:05:20.000Z", json!("I hope the walrus news is good")),
+        ]);
+        w.ok("memory_refresh", json!({}));
+        assert_eq!(w.found("walrus"), ["deploy the walrus service"]);
+        w.ok("memory_private", json!({"action": "start"}));
+        assert_eq!(w.found("walrus").len(), 3);
+        w.ok("memory_private", json!({"action": "end"}));
+        assert_eq!(w.found("walrus").len(), 1);
+    }
+
+    #[test]
+    fn an_edited_note_keeps_the_facts_it_still_states() {
+        let mut w = World::new("notes");
+        let note = w.dir.join("notes/team.md");
+        std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+        std::fs::write(&note, "---\ntags: x\n---\nSara owns Payroll. Omar owns Search.").unwrap();
+        w.ok("memory_refresh", json!({}));
+        let id = w.ok("memory_search", json!({"query": "Payroll"}))["hits"][0]["id"].clone();
+        let fact = |s: &str, o: &str| json!({"subject": s, "subject_kind": "person", "relation": "owns", "object": o, "object_kind": "service", "evidence": id, "quote": format!("{s} owns {o}"), "from": "2026-01-01"});
+        assert_eq!(
+            w.ok(
+                "memory_remember",
+                json!({"facts": [fact("Sara", "Payroll"), fact("Omar", "Search")]})
+            )["recorded"],
+            2
+        );
+        std::fs::write(&note, "Sara owns Payroll. Nobody has search right now.").unwrap();
+        w.ok("memory_refresh", json!({}));
+        assert_eq!(
+            w.ok("memory_path", json!({"from": "Sara", "steps": ["owns"]}))["found"],
+            1
+        );
+        assert!(!w.call("memory_entity", json!({"name": "Omar"})).0);
+        std::fs::remove_file(&note).unwrap();
+        w.ok("memory_refresh", json!({}));
+        assert!(w.found("Payroll").is_empty());
+    }
+
+    #[test]
+    fn learn_edit_unlearn() {
+        let mut w = World::new("learn");
+        w.chat(
+            "H--app",
+            "s1",
+            &[("user", "2026-01-10T10:00:00.000Z", json!("The walrus port is 8080"))],
+        );
+        w.ok("memory_refresh", json!({}));
+        let turn = w.ok("memory_search", json!({"query": "walrus port"}))["hits"][0]["id"].clone();
+        let note = w.ok("memory_learn", json!({"text": "Walrus listens on port 9090. Sara owns Walrus.", "kind": "rule", "corrects": [turn],
+            "facts": [{"subject": "Sara", "subject_kind": "person", "relation": "owns", "object": "Walrus", "object_kind": "service", "quote": "Sara owns Walrus"}]}));
+        assert_eq!(
+            (note["status"].as_str(), note["facts"]["recorded"].as_i64()),
+            (Some("learned"), Some(1)),
+            "{note}"
+        );
+        let id = note["id"].clone();
+        assert_eq!(
+            w.ok(
+                "memory_learn",
+                json!({"text": "Walrus listens on port 9090. Sara owns Walrus.", "kind": "rule"})
+            )["status"],
+            "already known"
+        );
+        let hits = w.ok("memory_search", json!({"query": "walrus port 8080", "project": "app"}));
+        let old = hits["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["id"] == turn)
+            .unwrap();
+        assert_eq!(old["corrected_by"][0]["id"], id);
+        assert!(w.session.briefing(6000).unwrap().contains("9090"));
+        assert!(
+            w.session
+                .recall("ask about walrus")
+                .unwrap()
+                .contains("Sara owns Walrus")
+        );
+
+        // The new wording drops the owner, so the fact goes; undo brings back the wording.
+        w.ok(
+            "memory_edit",
+            json!({"id": id, "find": " Sara owns Walrus.", "replace": " It moved in May."}),
+        );
+        assert!(!w.call("memory_entity", json!({"name": "Sara"})).0);
+        assert!(w.found("moved in May").iter().any(|t| t.contains("moved in May")));
+        assert_eq!(
+            w.ok("memory_edit", json!({"id": id, "undo": true}))["text"],
+            "Walrus listens on port 9090. Sara owns Walrus."
+        );
+        assert!(
+            !w.call("memory_edit", json!({"id": turn, "text": "x"})).0,
+            "chat turns are records"
+        );
+        assert!(
+            !w.call(
+                "memory_learn",
+                json!({"text": format!("the key is ghp_{}", "a".repeat(36))})
+            )
+            .0
+        );
+
+        w.ok("memory_unlearn", json!({"ids": [id], "how": "hide"}));
+        assert!(w.session.briefing(6000).unwrap().is_empty());
+        w.ok("memory_unlearn", json!({"ids": [id], "how": "restore"}));
+        assert_eq!(w.ok("memory_learned", json!({}))["notes"], 1);
+        assert_eq!(w.ok("memory_unlearn", json!({"ids": [id]}))["would_remove"], 1);
+        assert_eq!(
+            w.ok("memory_unlearn", json!({"ids": [id], "confirm": true}))["removed"],
+            1
+        );
+        assert_eq!(w.ok("memory_learned", json!({}))["notes"], 0);
+        let hits = w.ok("memory_search", json!({"query": "walrus port"}));
+        assert!(
+            hits["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|h| h["corrected_by"].is_null())
+        );
+        w.ok("memory_refresh", json!({}));
+        assert_eq!(w.found("walrus").len(), 1);
+    }
+
+    #[test]
+    fn notes_reach_only_their_project_and_private_ones_nobody() {
+        let mut w = World::new("scope");
+        w.session.project = Some("H--app".into());
+        w.ok(
+            "memory_learn",
+            json!({"text": "Use tabs", "kind": "rule", "project": "here"}),
+        );
+        w.ok("memory_learn", json!({"text": "Answer briefly", "kind": "preference"}));
+        w.ok("memory_private", json!({"action": "start"}));
+        w.ok(
+            "memory_learn",
+            json!({"text": "Birthday gift is a telescope", "kind": "rule"}),
+        );
+        w.ok("memory_private", json!({"action": "end"}));
+        let brief = |w: &mut World, p: &str| {
+            w.session.project = Some(p.into());
+            w.session.briefing(6000).unwrap()
+        };
+        let app = brief(&mut w, "H--app--claude-worktrees-x");
+        assert!(app.contains("tabs") && app.contains("briefly") && !app.contains("telescope"));
+        assert!(!brief(&mut w, "H--apple").contains("tabs"));
+        assert!(w.found("telescope gift").iter().all(|t| !t.contains("telescope")));
+    }
+
+    #[test]
+    fn review_walks_each_chat_once() {
+        let mut w = World::new("review");
+        let turn = |role: &'static str, m: u32, t: &str| (role, format!("2026-01-10T10:{m:02}:00.000Z"), json!(t));
+        let turns = [
+            turn("user", 0, "one"),
+            turn("assistant", 1, "two"),
+            turn("user", 2, "three"),
+            turn("assistant", 3, "four"),
+        ];
+        let turns: Vec<_> = turns.iter().map(|(r, t, c)| (*r, t.as_str(), c.clone())).collect();
+        w.chat("H--app", "s1", &turns);
+        w.ok("memory_refresh", json!({}));
+        let first = w.ok("memory_review", json!({}));
+        assert_eq!(first["turns"].as_array().unwrap().len(), 4);
+        assert_eq!(
+            w.ok("memory_review", json!({"done": first["done"]}))["chats_waiting"],
+            0
+        );
+    }
+
+    #[test]
+    fn protocol_basics() {
+        let mut w = World::new("protocol");
+        let input = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\nnonsense\n{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"tools/list\"}\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"nope\"}\n";
+        let mut out = Vec::new();
+        mcp::serve(&mut w.session, input.as_bytes(), &mut out).unwrap();
+        let replies: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 4);
+        assert_eq!(replies[0]["result"]["serverInfo"]["name"], "agentmemory");
+        assert_eq!(replies[1]["error"]["code"], -32700);
+        assert_eq!(replies[2]["result"]["tools"].as_array().unwrap().len(), 18);
+        assert_eq!(replies[3]["error"]["code"], -32601);
+        let (ok, message) = w.call("memory_zoom", json!({"id": 99}));
+        assert!(!ok && message == "no turn with id 99");
+    }
+}

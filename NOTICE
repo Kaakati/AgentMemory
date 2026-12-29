@@ -1,0 +1,11 @@
+AgentMemory
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+AgentMemory is a Rust rewrite derived from memhole 1.26.4:
+
+memhole
+Copyright 2026 nanafy (https://github.com/nanafy)
+https://github.com/nanafy/memhole, Apache License, Version 2.0
+
+Changes: rewritten in Rust with a new database layout, a temporal knowledge graph added,
+and a subset of memhole's features (see README.md).

@@ -1,0 +1,13 @@
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "\"{{EXE}}\" hook session-start", "commandWindows": "& \"{{EXE}}\" hook session-start", "timeout": 10, "statusMessage": "Loading memory" }] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "\"{{EXE}}\" hook prompt", "commandWindows": "& \"{{EXE}}\" hook prompt", "timeout": 5 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "\"{{EXE}}\" hook stop", "commandWindows": "& \"{{EXE}}\" hook stop", "timeout": 5 }] }
+    ]
+  }
+}

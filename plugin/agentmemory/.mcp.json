@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "agentmemory": { "command": "{{EXE}}", "args": ["mcp"] }
+  }
+}

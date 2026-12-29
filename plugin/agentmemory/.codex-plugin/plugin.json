@@ -1,0 +1,19 @@
+{
+  "name": "agentmemory",
+  "version": "{{VERSION}}",
+  "description": "Remembers every chat with your coding agents, on this machine. Learn, edit and unlearn over MCP.",
+  "author": { "name": "AgentMemory" },
+  "license": "Apache-2.0",
+  "skills": "./skills/",
+  "hooks": "./hooks/codex.json",
+  "mcpServers": {
+    "agentmemory": { "command": "{{EXE}}", "args": ["mcp"] }
+  },
+  "interface": {
+    "displayName": "AgentMemory",
+    "shortDescription": "Local long-term memory across coding agents",
+    "developerName": "AgentMemory",
+    "category": "Productivity",
+    "capabilities": ["Interactive", "Read", "Write"]
+  }
+}

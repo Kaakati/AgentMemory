@@ -1,0 +1,38 @@
+[package]
+name = "agentmemory"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+license = "Apache-2.0"
+description = "Local, verbatim memory for coding agents: search every chat, with a temporal knowledge graph, in one SQLite file."
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+rayon = "1"
+regex = "1"
+rten = { version = "0.28", features = ["mmap"] }
+rten-tensor = "0.28"
+rusqlite = { version = "0.44", features = ["bundled", "functions"] }
+ruzstd = "0.8"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+tokenizers = { version = "1.0.1", features = ["regex"] }
+
+# Model inference is unusable at opt-level 0, so dependencies are always optimised.
+[profile.dev.package."*"]
+opt-level = 3
+
+[features]
+default = ["gpu"]
+# ONNX Runtime (C++) for GPU embedding. Without it the only non-Rust code is SQLite.
+gpu = ["dep:ort"]
+
+[target.'cfg(windows)'.dependencies]
+ort = { version = "=2.0.0-rc.15", optional = true, features = ["cuda", "directml", "nvrtx", "tensorrt", "preload-dylibs"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ort = { version = "=2.0.0-rc.15", optional = true, features = ["cuda", "preload-dylibs", "lax-feature-matching"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+ort = { version = "=2.0.0-rc.15", optional = true, features = ["coreml", "lax-feature-matching"] }

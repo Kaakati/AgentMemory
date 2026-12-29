@@ -1,0 +1,12 @@
+{
+  "name": "agentmemory",
+  "description": "Local long-term memory for coding agents",
+  "owner": { "name": "AgentMemory" },
+  "plugins": [
+    {
+      "name": "agentmemory",
+      "source": "./agentmemory",
+      "description": "Remembers every chat with your coding agents, on this machine"
+    }
+  ]
+}
