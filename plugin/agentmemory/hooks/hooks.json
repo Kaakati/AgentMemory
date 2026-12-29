@@ -6,6 +6,9 @@
     "UserPromptSubmit": [
       { "hooks": [{ "type": "command", "command": "{{EXE}}", "args": ["hook", "prompt"], "timeout": 5 }] }
     ],
+    "PreToolUse": [
+      { "matcher": "Bash|PowerShell|Edit|Write|NotebookEdit", "hooks": [{ "type": "command", "command": "{{EXE}}", "args": ["hook", "tool"], "timeout": 5 }] }
+    ],
     "Stop": [
       { "hooks": [{ "type": "command", "command": "{{EXE}}", "args": ["hook", "stop"], "timeout": 5 }] }
     ],

@@ -4,6 +4,7 @@
 //! turn it can be edited, and every earlier wording is kept until the note is unlearned.
 
 use crate::graph::{self, Matcher};
+use crate::guard;
 use crate::store::{Store, index_text, set_visibility};
 use crate::text::{excerpt, now, redact, sha};
 use anyhow::{Context, Result, bail, ensure};
@@ -152,6 +153,7 @@ pub fn edit(
         .db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let old = load(&tx, id, vis)?;
+    guard::check_free(&tx, id)?;
     let mut new = old.clone();
     change(&mut new)?;
     new.check()?;
@@ -170,6 +172,7 @@ pub fn undo(store: &mut Store, id: i64, vis: i64, matcher: &Matcher) -> Result<(
         .db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     load(&tx, id, vis)?;
+    guard::check_free(&tx, id)?;
     let last = tx
         .query_row(
             "SELECT id, text, kind, always, project FROM revisions WHERE doc = ? ORDER BY id DESC LIMIT 1",
@@ -207,6 +210,9 @@ pub fn show(store: &Store, id: i64, vis: i64) -> Result<Value> {
         })?
         .collect::<rusqlite::Result<_>>()?;
     let mut v = json!({"id": id, "kind": n.kind, "project": n.project, "every_session": n.always, "text": n.text});
+    if let Some(guard) = guard::show(&store.db, id)? {
+        v["guard"] = guard;
+    }
     if !history.is_empty() {
         v["earlier_wordings"] = json!(history);
     }
@@ -238,18 +244,22 @@ pub fn corrections(store: &Store, doc: i64, vis: i64) -> Result<Vec<Value>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Whether a note kept for `scope` counts in the project `here`, or in a folder below it.
+pub fn applies(scope: &str, here: &str) -> bool {
+    let (scope, here) = (scope.to_lowercase(), here.to_lowercase());
+    scope == EVERYWHERE || here == scope || here.starts_with(&format!("{scope}-"))
+}
+
 /// The standing notes for a folder, as text for the start of a session. Never includes private ones.
 pub fn briefing(store: &Store, project: Option<&str>, max: usize) -> Result<String> {
     let mut stmt = store.db.prepare(
         "SELECT d.id, l.kind, d.project, d.text FROM learned l JOIN docs d ON d.id = l.doc WHERE l.always AND d.vis = 0
           ORDER BY l.kind <> 'rule', ifnull(l.edited_at, d.ts) DESC",
     )?;
-    let here = project.unwrap_or_default().to_lowercase();
     let mut rows = stmt.query([])?;
     let (mut out, mut left) = (String::new(), 0);
     while let Some(r) = rows.next()? {
-        let scope = r.get::<_, String>(2)?.to_lowercase();
-        if scope != EVERYWHERE && here != scope && !here.starts_with(&format!("{scope}-")) {
+        if !applies(&r.get::<_, String>(2)?, project.unwrap_or_default()) {
             continue;
         }
         let line = format!(

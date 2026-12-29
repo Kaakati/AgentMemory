@@ -11,6 +11,9 @@ The `memory_*` tools reach every past chat on this machine, the notes agents wer
   a hit. `memory_entity` for what is true of a person, service or project, `memory_path` for how two are connected.
 - **Learn.** When the user corrects you or states a rule, `memory_learn` one self-contained note, with the reason. If the
   reply lists similar notes, settle them so one stands. Pass `corrects` for old turns that are now known to be wrong.
+- **Guard.** When a lesson or rule is about a specific command or code pattern, give the note a `guard` so it speaks up
+  before the mistake is repeated. Keep `match` narrow, and use `unless` for the safe form. When a guard stops you, follow
+  the note, or say why it does not apply and repeat the call. Only the user can enforce one: `agentmemory enforce <id>`.
 - **Edit.** `memory_edit` for notes. For the graph, `memory_correct`: `end` when something stopped being true, `redate`
   when only the dates are wrong, `retract` when it was never true.
 - **Unlearn.** `memory_unlearn` shows what would go. Show the user that preview and call again with `confirm` only after

@@ -2,6 +2,7 @@
 
 use crate::encoder::DIM;
 use crate::graph;
+use crate::guard;
 use crate::learned;
 use crate::readers::{Marker, Parsed, Source};
 use crate::text::{self, passages};
@@ -191,6 +192,7 @@ impl Store {
                 path.display()
             ),
         }
+        tx.execute_batch(guard::SCHEMA)?;
         tx.commit()?;
         Ok(Store {
             db,

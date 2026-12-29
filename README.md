@@ -40,7 +40,7 @@ That builds it and runs `agentmemory install`, which:
 
 Run it again to update or repair. `agentmemory uninstall` disconnects both agents and keeps the memory.
 
-**Codex runs a plugin's hooks only after you trust them:** open Codex, type `/hooks`, and approve the three from
+**Codex runs a plugin's hooks only after you trust them:** open Codex, type `/hooks`, and approve the four from
 agentmemory. The memory tools work without that.
 
 ## What the plugin adds
@@ -49,10 +49,12 @@ agentmemory. The memory tools work without that.
 |---|---|---|---|
 | SessionStart | yes | yes | Shows learned rules and a recap of the last chat in this folder |
 | UserPromptSubmit | yes | yes | Adds recorded facts about names in the prompt |
+| PreToolUse | yes | yes | Checks commands and edits against notes that have a guard |
 | Stop | yes | yes | Indexes what is new, in the background |
 | SessionEnd | yes | | The same, for the last words of a chat |
 
-Plus the MCP server and a `memory` skill. Hooks never block or fail a session. The files are in [plugin](plugin);
+Plus the MCP server and a `memory` skill. A hook that fails lets the session carry on. Only a guard you or an agent set can
+stop a command. The files are in [plugin](plugin);
 `install` fills in the program's path and writes them to `~/.agentmemory/plugin`.
 
 Reads Claude Code, Codex, pi, opencode and Antigravity, plus folders of Markdown notes
@@ -76,6 +78,26 @@ Claude Code, hooks also add a recap of the last chat, and recorded facts about n
 Chat turns are records and stay word for word. To fix one, teach a note with `corrects`: the old turn then carries the
 correction wherever it appears. Deleting asks for a confirmation first, but it is the agent that sends it: the tool
 tells it to ask you, and cannot check that it did.
+
+### Guards
+
+A note can act instead of only being read. Give it a pattern, and it is checked before every command or edit:
+
+```
+agentmemory learn "Force-pushing lost work in May. Use --force-with-lease." --kind rule \
+    --match "git push\b.*(--force|-f)\b" --unless "--force-with-lease"
+agentmemory learn "Never edit generated files; change the schema." --on edit --files "/generated/"
+agentmemory enforce 1234      # stop agents every time; --off undoes it
+```
+
+| Level | What happens |
+|---|---|
+| `inform` | The call runs, and the agent sees the note with the result |
+| `warn` (default) | The call is refused once a session with the note as the reason; repeating it goes through |
+| `block` | Refused every time. Agents cannot set, change or delete these: you do, with `enforce` |
+
+Patterns are regular expressions. An edit counts only if it adds the match. Guards catch an agent that forgets. They are
+not a security barrier: one that words the command differently gets past.
 
 ## The graph
 

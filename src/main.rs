@@ -3,6 +3,7 @@ mod encoder;
 #[cfg(feature = "gpu")]
 mod gpu;
 mod graph;
+mod guard;
 mod ingest;
 mod install;
 mod learned;
@@ -32,6 +33,9 @@ const HELP: &str = "agentmemory: search every chat with your coding agents, and 
   path <from> <to>         how two things are connected; --at <date>
   follow <from> <relation>...
   learn <text>             teach a note; --kind rule|preference|decision|lesson|howto|fact --project here
+                           --match <regex> also stops a command that fits it, once a session;
+                           --unless <regex>, --on edit, --files <regex>, --level inform|warn
+  enforce <id>             make such a note stop agents every time; --off undoes it
   learned                  list the notes
   edit <id> <text>         reword a note; --undo takes back the last edit
   stats                    what the index holds
@@ -62,8 +66,9 @@ struct Args {
 }
 
 const FLAGS: [&str; 5] = ["undo", "detach", "yes", "off", "private"];
-const OPTIONS: [&str; 12] = [
-    "kind", "project", "agent", "source", "since", "until", "sort", "k", "chat", "at", "seconds", "lines",
+const OPTIONS: [&str; 17] = [
+    "kind", "project", "agent", "source", "since", "until", "sort", "k", "chat", "at", "seconds", "lines", "on",
+    "match", "unless", "files", "level",
 ];
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Args> {
@@ -169,7 +174,17 @@ fn run() -> Result<()> {
                     .unwrap_or_default(),
             )
         }
-        "learn" => ("memory_learn", set(options, "text", json!(words.join(" ")))),
+        "learn" => {
+            let mut options = options;
+            let guard: Map<String, Value> = ["on", "match", "unless", "files", "level"]
+                .iter()
+                .filter_map(|k| options.remove_entry(*k))
+                .collect();
+            if !guard.is_empty() {
+                options.insert("guard".into(), Value::Object(guard));
+            }
+            ("memory_learn", set(options, "text", json!(words.join(" "))))
+        }
         "edit" if options.contains_key("undo") => ("memory_edit", json!({"id": ids()?[0], "undo": true})),
         "edit" => {
             ensure!(words.len() > 1, "edit takes the id of a note and its new text");
@@ -203,6 +218,21 @@ fn run() -> Result<()> {
         "sweep" if options.contains_key("detach") => return detach_sweep(),
         "sweep" => return sweep(cfg, options.get("seconds").and_then(Value::as_u64)),
         "hide" | "show" => return hide(cfg, &ids()?, command == "hide"),
+        "enforce" => {
+            let on = !options.contains_key("off");
+            for id in ids()? {
+                guard::enforce(&store::Store::open(&cfg.db_path())?.db, id, on)?;
+                println!(
+                    "note {id} {}",
+                    if on {
+                        "now stops agents every time"
+                    } else {
+                        "warns once a session"
+                    }
+                );
+            }
+            return Ok(());
+        }
         "private" => return private_folder(cfg, first()?, !options.contains_key("off")),
         "gpu" => return install::speed(&LocalEncoder::new(&cfg.home, cfg.gpu)),
         "install" => {
@@ -317,6 +347,12 @@ fn hook(event: &str) -> Result<()> {
                 if !session.private {
                     print!("{}", session.recall(input["prompt"].as_str().unwrap_or_default())?);
                 }
+            }
+            Ok(())
+        }
+        "tool" => {
+            if let Some(reply) = guard::check(&Config::load()?.db_path(), &input)? {
+                print!("{reply}");
             }
             Ok(())
         }
@@ -697,6 +733,73 @@ mod tests {
         assert!(app.contains("tabs") && app.contains("briefly") && !app.contains("telescope"));
         assert!(!brief(&mut w, "H--apple").contains("tabs"));
         assert!(w.found("telescope gift").iter().all(|t| !t.contains("telescope")));
+    }
+
+    #[test]
+    fn a_guard_stops_what_a_note_warns_about() {
+        let mut w = World::new("guard");
+        let db = w.dir.join("memory.db");
+        let push = |session: &str, cwd: &str| json!({"session_id": session, "cwd": cwd, "tool_name": "Bash", "tool_input": {"command": "git push --force"}});
+        let reason = |call: &Value| {
+            guard::check(&db, call).unwrap().map(|v| {
+                let v = &v["hookSpecificOutput"];
+                assert_eq!(v["permissionDecision"], "deny");
+                v["permissionDecisionReason"].as_str().unwrap().to_owned()
+            })
+        };
+        w.session.project = Some("H--app".into());
+        let note = json!({"text": "Force-pushing lost work in May", "kind": "lesson", "project": "here", "guard": {"match": "push --force"}});
+        let id = w.ok("memory_learn", note)["id"].as_i64().unwrap();
+
+        assert!(
+            reason(&push("s1", "H:\\app\\src"))
+                .unwrap()
+                .contains("lost work in May")
+        );
+        assert_eq!(reason(&push("s1", "H:\\app\\src")), None, "once a session");
+        assert!(reason(&push("s2", "H:\\app")).is_some());
+        assert_eq!(reason(&push("s2", "H:\\other")), None, "another project");
+
+        // The user's own level holds every time, and out of an agent's reach.
+        assert!(
+            !w.call(
+                "memory_edit",
+                json!({"id": id, "guard": {"match": "x", "level": "block"}})
+            )
+            .0
+        );
+        guard::enforce(&w.session.store.db, id, true).unwrap();
+        for _ in 0..2 {
+            assert!(reason(&push("s1", "H:\\app")).unwrap().contains("enforces"));
+        }
+        for (tool, args) in [
+            ("memory_edit", json!({"id": id, "guard": false})),
+            ("memory_edit", json!({"id": id, "project": "everywhere"})),
+            ("memory_unlearn", json!({"ids": [id], "how": "hide"})),
+        ] {
+            assert!(!w.call(tool, args.clone()).0, "{tool} {args}");
+        }
+        let off = json!({"tool_name": "PowerShell", "tool_input": {"command": format!("& \"C:\\x\\agentmemory.exe\" enforce {id} --off")}});
+        assert!(reason(&off).unwrap().contains("only the user"));
+        guard::enforce(&w.session.store.db, id, false).unwrap();
+
+        let soft = w.ok(
+            "memory_edit",
+            json!({"id": id, "guard": {"match": "push", "level": "inform"}}),
+        );
+        assert_eq!(soft["guard"]["level"], "inform");
+        let told = guard::check(&db, &push("s1", "H:\\app")).unwrap().unwrap();
+        assert!(
+            told["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .unwrap()
+                .contains("May")
+        );
+        assert!(told["hookSpecificOutput"]["permissionDecision"].is_null());
+
+        w.ok("memory_edit", json!({"id": id, "guard": {"match": "push"}}));
+        w.ok("memory_unlearn", json!({"ids": [id], "how": "hide"}));
+        assert_eq!(reason(&push("s3", "H:\\app")), None, "hidden notes are silent");
     }
 
     #[test]

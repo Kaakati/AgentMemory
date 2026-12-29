@@ -6,6 +6,9 @@
     "UserPromptSubmit": [
       { "hooks": [{ "type": "command", "command": "\"{{EXE}}\" hook prompt", "commandWindows": "& \"{{EXE}}\" hook prompt", "timeout": 5 }] }
     ],
+    "PreToolUse": [
+      { "matcher": "Bash|apply_patch", "hooks": [{ "type": "command", "command": "\"{{EXE}}\" hook tool", "commandWindows": "& \"{{EXE}}\" hook tool", "timeout": 5 }] }
+    ],
     "Stop": [
       { "hooks": [{ "type": "command", "command": "\"{{EXE}}\" hook stop", "commandWindows": "& \"{{EXE}}\" hook stop", "timeout": 5 }] }
     ]
