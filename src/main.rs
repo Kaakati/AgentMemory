@@ -259,6 +259,7 @@ fn detach(exe: &Path) -> Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        keep_output_private();
         // No window, its own process group, below normal priority.
         cmd.creation_flags(0x0800_0000 | 0x0000_0200 | 0x0000_4000);
     }
@@ -266,6 +267,26 @@ fn detach(exe: &Path) -> Result<()> {
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     cmd.spawn().context("starting the background sweep")?;
     Ok(())
+}
+
+/// A Windows child gets every inheritable handle of its parent, whatever its own output is set to. Without this, whoever
+/// reads this program's output, such as an agent waiting for a hook, would wait for the background sweep as well.
+#[cfg(windows)]
+fn keep_output_private() {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetHandleInformation(handle: RawHandle, mask: u32, flags: u32) -> i32;
+    }
+    const HANDLE_FLAG_INHERIT: u32 = 1;
+    for handle in [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ] {
+        // SAFETY: the handles are this process's own standard ones; an absent one only makes the call fail.
+        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+    }
 }
 
 fn hook(event: &str) -> Result<()> {
