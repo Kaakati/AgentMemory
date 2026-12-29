@@ -381,8 +381,8 @@ enum Verdict {
     Conflict,
 }
 
-// The wording was settled on 104 real pairs of notes and 16 made up: Haiku got 15 of the 16 repeats and conflicts, with one
-// false alarm in 104. A vaguer version found none of the real repeats.
+// The wording was settled on 104 real pairs of notes and 16 made up: Sonnet got all 16 repeats and conflicts, with one
+// false alarm in 104. Haiku got 15, and missed another in use. A vaguer version found none of the real repeats.
 const COMPARE: &str = "Below are pairs of notes from a long-term memory about software projects. The second of each pair is about to be stored next to the first. For every pair, decide:
 - second_adds_nothing: someone who has the first learns nothing they would act on from the second. Other wording, or another phrasing of the reason, adds nothing.
 - first_adds_nothing: the other way round. The second says all that the first says, and more.
@@ -737,15 +737,25 @@ pub fn run(s: &mut Session, calls: usize, one_part: bool, say: &dyn Fn(String)) 
                 chat.project,
                 turns.len()
             ));
-            let asker = |prompt: &str, schema: &Value| {
-                let answer = ask(&chat.agent, "haiku", &folder, prompt, schema);
+            let asker = |model: &str, prompt: &str, schema: &Value| {
+                let answer = ask(&chat.agent, model, &folder, prompt, schema);
                 // What was sent is chat text, and this copy would escape every deletion.
                 let _ = fs::remove_dir_all(&folder);
                 answer
             };
             let result = question(s, &chat, &turns)
-                .and_then(|q| asker(&q, &schema()))
-                .and_then(|answer| keep(s, &answer, &turns, &chat.project, &asker, &mut done, say));
+                .and_then(|q| asker("haiku", &q, &schema()))
+                .and_then(|answer| {
+                    keep(
+                        s,
+                        &answer,
+                        &turns,
+                        &chat.project,
+                        &|p, v| asker("sonnet", p, v),
+                        &mut done,
+                        say,
+                    )
+                });
             match result {
                 Ok(()) => {}
                 Err(e) => {

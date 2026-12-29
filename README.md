@@ -106,12 +106,12 @@ flowchart LR
 - **You approve rules**, because they steer every later session: `agentmemory pending`, then `approve` or `reject`.
 - **No repeats.** Similar notes are found by embedding, then the agent compares them: does the new one add nothing, say
   more, or contradict? A similarity limit alone cannot tell: among real notes, some that differ scored 0.81 and some that
-  agree 0.71. On 104 real and 16 made-up pairs Haiku found 15 of 16 repeats and conflicts, with one false alarm. The later
+  agree 0.71. On 104 real and 16 made-up pairs Claude Sonnet found all 16 repeats and conflicts, with one false alarm. The later
   chat wins a conflict, whichever was read first. `agentmemory tidy` looks through all stored notes the same way.
 - **What is sent:** text of Claude chats goes to Claude and of Codex chats to Codex, never across. Notes, names and facts
   drawn from them are shared memory, so either agent may see those. Private and hidden turns are not sent. Chats of other
   agents are not distilled.
-- **What it costs:** at most 40 readings a day, some with a short second question to compare notes, on Claude Haiku or Codex's default model. The newest chats go first.
+- **What it costs:** at most 40 readings a day, some with a short second question to compare notes, on Claude Haiku, with Sonnet for the comparisons, or Codex's default model. The newest chats go first.
   `agentmemory config distillDaily 10` lowers it, and `agentmemory config distill off` stops it.
 - **Deleting a chat** also deletes the notes and facts drawn from it. Rules you approved stay, without the quote.
 
