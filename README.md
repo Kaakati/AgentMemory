@@ -11,7 +11,7 @@ caused trouble before.
 It is one Rust program and one SQLite file on your own machine, with no extra account to create and no server to look after.
 
 **[Install](#install)** · [First five minutes](#your-first-five-minutes) · [Guards](#guards-stop-a-repeated-mistake) ·
-[Privacy](#privacy) · [How it works](#how-it-works) · [Limits](#limits)
+[Privacy](#privacy) · [Test results](#test-results) · [How it works](#how-it-works) · [Limits](#limits)
 
 ![Asking why SQLite was chosen, and getting the known facts and the original messages](docs/ui-search.png)
 
@@ -199,6 +199,39 @@ What to know:
   other websites, and loads nothing from the internet.
 - **The database is a normal file.** Any program running under your account can read it.
 
+## Test results
+
+[LongMemEval-S](https://github.com/xiaowu0162/LongMemEval) is a public test of long-term memory: 500 questions, each with
+its own history of about 48 past chats. An agent has to answer from what the memory finds.
+
+**AgentMemory gets 97.4% right, and 96.8% on the half nothing was tuned on.** Read the second figure as the fair one.
+
+| Measure | First run | Now |
+|---|---:|---:|
+| Right answers, all 500 questions | 92.4% | **97.4%** |
+| Right answers, the 251 questions nothing was tuned on | 92.8% | **96.8%** |
+| A right chat among the first five found | 98.8% | **100%** |
+
+| Kind of question | Right now |
+|---|---:|
+| Facts about the user | 70 of 70 |
+| Facts that changed later | 78 of 78 |
+| Dates and elapsed time | 132 of 133 |
+| Preferences | 29 of 30 |
+| What the assistant said earlier | 54 of 56 |
+| Combining several chats | 124 of 133 |
+
+Of the 500, 30 cannot be answered from the chats. It said so for 28 of them.
+
+Between the two runs, the agent began choosing several searches at once, and results began showing more of the text that
+matters. In all 13 answers still wrong, the messages marked as needed had reached the agent.
+
+**Before comparing:** Claude Sonnet 5.6 chose the searches, answered and graded. The benchmark itself grades with GPT-4o, and
+other projects use other models and limits, so their scores are not like for like. The test is public, so Claude may also
+know some of it from training.
+
+[Method, every question's result, and how to repeat it](bench/longmemeval/README.md)
+
 ## How it works
 
 ![Chats are read into one SQLite file; agents get them back through MCP tools, hooks and the command line](docs/architecture.svg)
@@ -285,6 +318,8 @@ flowchart LR
 
 - **Two searches.** Keywords find names and error codes. Embeddings (embeddinggemma-300m) find the same thought in other
   words. Reciprocal rank fusion joins the two lists without having to compare their scores.
+- **Several angles at once.** An agent can put up to seven more queries in one search, each with its own dates. The lists are
+  merged, and the main question counts double.
 - **No vector database.** Each embedding is kept twice: one bit per dimension in memory, 96 bytes a passage, and int8 on
   disk. Counting differing bits is fast enough to scan every passage, and the int8 vectors then settle the order.
 - **A final check.** A cross-encoder (jina-reranker-v1-tiny) reads the question together with each of the top 32 passages
@@ -315,6 +350,7 @@ written to touch one. Those requests were made up for the test, so expect it to 
 |---|---|
 | Agent session before its first search | about 10 MB of RAM |
 | While searching | about 0.6 GB, released after two idle minutes. The next search then takes about two seconds longer |
+| A search with five or six angles | about 8 seconds, with three such searches running at once |
 | Search index, once loaded | about 80 MB for 380,000 passages |
 | Indexing | 0.6 GB on the CPU, up to 2.2 GB for a large job on the graphics card, in a process that ends when it is done |
 | Disk | 2.4 GB for 380,000 passages, plus the models |
@@ -353,9 +389,6 @@ passages a second. `agentmemory gpu` measures yours, and `agentmemory config gpu
 
 - Tested on Windows with an NVIDIA card only. If you try Linux, macOS, or an AMD or Intel card, please
   [open an issue](https://github.com/Kaakati/AgentMemory/issues) and say how it went.
-- On [LongMemEval-S](bench/longmemeval/README.md), 97.4% of 500 answers were right, and 96.8% on the half nothing was
-  tuned on. A right chat was always among the first five. Claude Sonnet 5.6 chose the searches, answered and graded, so
-  other projects' scores are not directly comparable.
 - It reads chats from Claude Code, Codex, pi, opencode and Antigravity, plus folders of Markdown and text notes
   (`agentmemory config folders '["~/notes"]'`). The installer connects only Claude Code and Codex.
 - In a message longer than 32 passages (about 50,000 characters), the first 24 and last 8 are searchable. All of it is
