@@ -353,9 +353,9 @@ passages a second. `agentmemory gpu` measures yours, and `agentmemory config gpu
 
 - Tested on Windows with an NVIDIA card only. If you try Linux, macOS, or an AMD or Intel card, please
   [open an issue](https://github.com/Kaakati/AgentMemory/issues) and say how it went.
-- On [LongMemEval-S](bench/longmemeval/README.md), 92.4% of answers were right from one search, and a right chat
-  was among the first five for 98.8% of questions. It is weakest where an answer combines several chats, or
-  depends on your preferences.
+- On [LongMemEval-S](bench/longmemeval/README.md), 97.4% of 500 answers were right, and 96.8% on the half nothing was
+  tuned on. A right chat was always among the first five. Claude Sonnet 5.6 chose the searches, answered and graded, so
+  other projects' scores are not directly comparable.
 - It reads chats from Claude Code, Codex, pi, opencode and Antigravity, plus folders of Markdown and text notes
   (`agentmemory config folders '["~/notes"]'`). The installer connects only Claude Code and Codex.
 - In a message longer than 32 passages (about 50,000 characters), the first 24 and last 8 are searchable. All of it is

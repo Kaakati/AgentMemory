@@ -1,8 +1,8 @@
 *
 !.gitignore
 !README.md
-!make.py
-!recall.py
-!score.py
-!answer.py
+!*.py
+evaluate_qa.py
 !2026-12-30.csv
+!2026-12-30-b.csv
+!plans.jsonl

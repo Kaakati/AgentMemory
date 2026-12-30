@@ -88,8 +88,16 @@ pub fn search(
                 ));
             }
         }
+        _ => by_date(&mut hits, sort),
+    }
+    hits.truncate(n);
+    Ok(Found { hits, warning })
+}
+
+/// Puts hits in order of time if that is the order asked for. An undated row sorts last either way.
+pub fn by_date(hits: &mut [Hit], sort: Sort) {
+    match sort {
         Sort::Relevance => {}
-        // An undated row sorts last either way.
         Sort::Recent => hits.sort_by(|a, b| b.doc.ts.cmp(&a.doc.ts)),
         Sort::Oldest => hits.sort_by(|a, b| {
             a.doc
@@ -99,8 +107,21 @@ pub fn search(
                 .then_with(|| a.doc.ts.cmp(&b.doc.ts))
         }),
     }
-    hits.truncate(n);
-    Ok(Found { hits, warning })
+}
+
+/// Several searches for one question as one list, best first. The first list answers the question itself, so it counts
+/// double; a message that several angles found moves up.
+pub fn fuse(lists: Vec<Vec<Hit>>, n: usize) -> Vec<Hit> {
+    let mut scores: HashMap<i64, (f32, Hit)> = HashMap::new();
+    for (i, list) in lists.into_iter().enumerate() {
+        let weight = if i == 0 { 2.0 } else { 1.0 };
+        for (rank, hit) in list.into_iter().enumerate() {
+            scores.entry(hit.doc.id).or_insert((0.0, hit)).0 += weight / (RRF + rank as f32 + 1.0);
+        }
+    }
+    let mut ranked: Vec<_> = scores.into_values().collect();
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.doc.id.cmp(&a.1.doc.id)));
+    ranked.into_iter().take(n).map(|(_, hit)| hit).collect()
 }
 
 fn order(encoder: &dyn Encoder, query: &str, hits: &mut Vec<Hit>) -> Result<()> {

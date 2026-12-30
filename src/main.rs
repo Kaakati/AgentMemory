@@ -1325,4 +1325,75 @@ mod tests {
         let (ok, message) = w.call("memory_zoom", json!({"id": 99}));
         assert!(!ok && message == "no turn with id 99");
     }
+
+    #[test]
+    fn one_search_takes_several_angles() {
+        let mut w = World::new("angles");
+        let long = format!("{} walrus {}", "padding ".repeat(400), "padding ".repeat(400));
+        w.chat(
+            "app",
+            "s1",
+            &[
+                (
+                    "user",
+                    "2026-01-10T10:00:00.000Z",
+                    json!("The guitar needs new strings"),
+                ),
+                ("user", "2026-01-20T10:00:00.000Z", json!("Sold the violin")),
+                ("user", "2026-02-20T10:00:00.000Z", json!("Tuned the violin")),
+                ("user", "2026-02-21T10:00:00.000Z", json!(long)),
+                (
+                    "assistant",
+                    "2026-02-22T10:00:00.000Z",
+                    json!(long.replace("walrus", "otter")),
+                ),
+            ],
+        );
+        w.ok("memory_refresh", json!({}));
+        let ts = |v: &Value| -> Vec<String> {
+            let hits = v["hits"].as_array().unwrap();
+            hits.iter()
+                .map(|h| h["ts"].as_str().unwrap()[..10].to_owned())
+                .collect()
+        };
+        let first = |v: Vec<String>| v[0].clone();
+        assert_eq!(
+            first(ts(&w.ok("memory_search", json!({"query": "violin"})))),
+            "2026-02-20"
+        );
+        let mut both = json!({"query": "violin", "also": [{"query": "violin", "until": "2026/02/01"}]});
+        assert_eq!(
+            first(ts(&w.ok("memory_search", both.clone()))),
+            "2026-01-20",
+            "an angle keeps to its own dates"
+        );
+        both["sort"] = json!("oldest");
+        assert!(ts(&w.ok("memory_search", both)).is_sorted());
+        let (ok, _) = w.call(
+            "memory_search",
+            json!({"query": "guitar", "also": [{"since": "2026-02"}]}),
+        );
+        assert!(!ok, "an angle without a query is refused");
+
+        let replies: Vec<_> = (0..9)
+            .map(|i| {
+                (
+                    "assistant",
+                    "2026-02-22T10:00:00.000Z",
+                    json!(long.replace("walrus", &format!("otter {i}"))),
+                )
+            })
+            .collect();
+        w.chat("app", "s2", &replies);
+        w.ok("memory_refresh", json!({}));
+        let widths = |v: Value| -> Vec<usize> {
+            let hits = v["hits"].as_array().unwrap();
+            hits.iter().map(|h| h["text"].as_str().unwrap().len()).collect()
+        };
+        let typed = widths(w.ok("memory_search", json!({"query": "walrus", "k": 1})))[0];
+        assert!((1900..2100).contains(&typed), "what a person typed: {typed}");
+        let replies = widths(w.ok("memory_search", json!({"query": "otter", "k": 9})));
+        assert!(replies[0] > 2900, "the best reply at length: {replies:?}");
+        assert!(replies[8] < 500, "a late one by its passage: {replies:?}");
+    }
 }

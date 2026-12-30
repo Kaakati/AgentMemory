@@ -1,4 +1,4 @@
-import json,os,datetime as D
+import json,os,hashlib,collections,datetime as D
 b=os.path.dirname(os.path.abspath(__file__)); d=json.load(open(b+'/s.json',encoding='utf-8'))
 os.makedirs(b+'/home',exist_ok=True); json.dump({"agents":["claude"],"distill":"off","claudeHome":b+"/claude"},open(b+'/home/config.json','w'))
 os.makedirs(b+'/home',exist_ok=True); gold={}
@@ -13,5 +13,11 @@ for n,q in enumerate(d):
                 if t.get('has_answer'): g["turns"].append([s,ts,t['role']])
                 f.write(json.dumps({"type":t['role'],"uuid":f"{s}-{i}","sessionId":s,"timestamp":ts,"message":{"content":t['content']}})+"\n")
     gold[p]={**g,"id":q['question_id'],"type":q['question_type'],"question":q['question'],"answer":q['answer'],"date":q['question_date']}
+# Two halves, even by kind of question: ideas are tried on "tune" only, and "held" shows whether they hold up.
+kinds=collections.defaultdict(list)
+for g in gold.values(): kinds[g["type"],g["id"].endswith("_abs")].append(g)
+for v in kinds.values():
+    v.sort(key=lambda g:hashlib.sha256(g["id"].encode()).hexdigest())
+    for i,g in enumerate(v): g["half"]="tune" if i<len(v)//2 else "held"
 json.dump(gold,open(b+'/gold.json','w'))
 print(len(gold))

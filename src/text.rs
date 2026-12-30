@@ -30,7 +30,7 @@ pub fn now() -> String {
 
 /// A user's date as a comparable UTC timestamp. `end` moves a bare day or month to the moment it is over.
 pub fn parse_time(input: &str, end: bool) -> Result<String> {
-    let s = input.trim();
+    let s = &input.trim().replace('/', "-");
     if let Ok(t) = DateTime::parse_from_rfc3339(s) {
         return Ok(t.with_timezone(&Utc).to_rfc3339_opts(SecondsFormat::Millis, true));
     }
@@ -301,6 +301,7 @@ mod tests {
             parse_time("2026-09-01T12:00:00+02:00", false).unwrap(),
             "2026-09-01T10:00:00.000Z"
         );
+        assert_eq!(parse_time("2026/09/30", false).unwrap(), "2026-09-30T00:00:00.000Z");
         assert!(parse_time("last week", false).is_err());
         assert_eq!(
             redact(&format!("t=ghp_{} ok", "a".repeat(36))),
