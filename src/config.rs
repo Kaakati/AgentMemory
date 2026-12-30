@@ -31,6 +31,8 @@ pub struct Config {
     pub agents: Option<Vec<String>>,
     pub tools: ToolOutput,
     pub redact_secrets: bool,
+    /// Rules found in chats are decided by an agent instead of waiting for the user.
+    pub approve_auto: bool,
     pub gpu: Gpu,
     pub distill: bool,
     pub distill_daily: usize,
@@ -51,8 +53,11 @@ fn expand(path: &str, user: &Path) -> PathBuf {
     }
 }
 
+/// The setting an agent may not change: it decides whether rules need the user.
+pub const APPROVE: &str = "approveRules";
+
 /// The settings that `agentmemory config <name> <value>` can save.
-pub const SETTINGS: [(&str, &str); 10] = [
+pub const SETTINGS: [(&str, &str); 11] = [
     (
         "agents",
         "list of claude, codex, pi, opencode, antigravity; or \"all\" (default)",
@@ -83,6 +88,10 @@ pub const SETTINGS: [(&str, &str); 10] = [
         "let the agent a finished chat was held with read it for lessons, decisions and facts: on (default) or off",
     ),
     ("distillDaily", "how many such readings a day, default 40"),
+    (
+        APPROVE,
+        "who decides about rules found in chats: ask (default, the user) or auto (the agent that read them, asking the user only when unsure). Only the user can set this",
+    ),
     ("claudeHome", "Claude Code's folder, default ~/.claude"),
 ];
 
@@ -183,6 +192,12 @@ impl Config {
             distill_daily: match raw.get("distillDaily") {
                 None | Some(Value::Null) => 40,
                 Some(v) => v.as_u64().context("distillDaily must be a number")? as usize,
+            },
+            approve_auto: match raw.get(APPROVE) {
+                None | Some(Value::Null) => false,
+                Some(v) if v == "ask" => false,
+                Some(v) if v == "auto" => true,
+                Some(other) => bail!("{APPROVE} must be ask or auto, not {other}"),
             },
             folders: strings("folders")?.iter().map(|p| expand(p, user)).collect(),
             ticket_prefixes: strings("ticketPrefixes")?

@@ -1,5 +1,6 @@
 //! The MCP server: JSON-RPC, one message per line, over standard input and output.
 
+use crate::config::APPROVE;
 use crate::tools::{Session, definitions};
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -55,8 +56,17 @@ fn handle(session: &mut Session, m: &Value) -> Option<Value> {
         "tools/list" => json!({"tools": definitions()}),
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or_default();
+            let args = &params["arguments"];
+            let reply = if name == "memory_config" && args["setting"] == APPROVE {
+                Err(anyhow::anyhow!(
+                    "only the user can set {APPROVE}. Tell them to run `agentmemory config {APPROVE} {}`",
+                    args["value"].as_str().unwrap_or("ask")
+                ))
+            } else {
+                session.call(name, args)
+            };
             // A failed call is an answer the model can act on, not a protocol error.
-            match session.call(name, &params["arguments"]) {
+            match reply {
                 Ok(v) => {
                     json!({"content": [{"type": "text", "text": v.as_str().map_or_else(|| v.to_string(), str::to_owned)}]})
                 }

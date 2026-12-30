@@ -83,6 +83,9 @@ export function System() {
           <Line name="At most a day">
             <Limit value={s.distill.calls_a_day} save={(n) => save("distillDaily", n)} />
           </Line>
+          <Line name="Let the agent approve rules">
+            <Switch aria-label="Let the agent approve rules" checked={s.distill.approve_auto} onCheckedChange={(on) => save("approveRules", on ? "auto" : "ask")} />
+          </Line>
           <Line name="Done today">{many(s.distill.calls_today, "reading")}</Line>
           <Line name="Still to read">{many(s.distill.chats_waiting, "chat")}</Line>
           {s.distill.last_error && (

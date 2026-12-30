@@ -119,6 +119,7 @@ function Row({ note, reload, edit, remove }: { note: Note; reload: () => void; e
         )}
         {note.every_session && <span>shown every session</span>}
         {from?.said_by === "agent" && <Badge variant="outline">an agent's own finding</Badge>}
+        {from?.approved_by_agent && <Badge variant="outline">approved by an agent</Badge>}
       </div>
       <p className="mt-1.5 max-w-[75ch] text-[0.9375rem] leading-relaxed break-words whitespace-pre-wrap">{note.text}</p>
       {old && (

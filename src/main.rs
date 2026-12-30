@@ -43,6 +43,8 @@ const HELP: &str = "agentmemory: search every chat with your coding agents, and 
   distill                  read finished chats for lessons and facts now; --k <n> readings, --part for one per chat
   tidy                     find notes that repeat or replace each other; --yes puts them away
   pending                  rules found in your chats that wait for your answer: approve <id>..., reject <id>...
+  decide                   have an agent judge those rules and say why; --yes lets its answer count
+                           config approveRules auto does that for every new one
   edit <id> <text>         reword a note; --undo takes back the last edit
   ui                       open the web interface in your browser; --port <n>, --quiet only prints the link
   stats                    what the index holds
@@ -284,6 +286,19 @@ fn run() -> Result<()> {
             );
             return Ok(());
         }
+        "decide" => {
+            let apply = options.contains_key("yes");
+            let Some(_lock) = ingest::lock_file(&cfg, "distill.lock", Duration::ZERO)? else {
+                bail!("chats are being read right now; try again in a few minutes");
+            };
+            let mut session = session(cfg)?;
+            let [keep, drop, ask] = distill::decide_now(&mut session, true, apply, &|line| println!("{line}"))?;
+            println!("{keep} to keep, {drop} to drop, {ask} for you");
+            if !apply {
+                println!("Nothing is changed yet: `agentmemory decide --yes` asks again and applies the answer");
+            }
+            return Ok(());
+        }
         "approve" | "reject" => {
             let mut session = session(cfg)?;
             for id in ids()? {
@@ -351,13 +366,24 @@ fn distill_chats(cfg: Config, calls: Option<usize>, one_part: bool) -> Result<()
     };
     let encoder = Box::new(LocalEncoder::new(&cfg.home, cfg.gpu));
     let mut session = Session::open(cfg, encoder, None)?;
+    let by_itself = calls.is_none();
     let calls = match calls {
         Some(n) => n,
         None => distill::allowance(&session)?,
     };
     let done = distill::run(&mut session, calls, one_part, &|line| println!("{line}"))?;
+    if session.cfg.approve_auto && (calls > 0 || !by_itself) {
+        let result = distill::decide_now(&mut session, false, true, &|line| println!("{line}"));
+        if let Err(e) = &result {
+            session
+                .store
+                .set_meta("distill_error", &format!("{} {e:#}", text::now()))?;
+        }
+        let [keep, drop, ask] = result?;
+        println!("rules: {keep} kept, {drop} dropped, {ask} for you to judge");
+    }
     println!(
-        "{} readings: {} notes, {} facts, {} rules for you to judge, {} refused",
+        "{} readings: {} notes, {} facts, {} rules proposed, {} refused",
         done.calls, done.notes, done.facts, done.proposed, done.refused
     );
     Ok(())
@@ -1015,6 +1041,85 @@ mod tests {
         let left = w.ok("memory_learned", json!({}));
         assert_eq!(left["notes"], 1, "only the approved rule outlives the chat: {left}");
         assert_eq!(left["list"][0]["learned_from"]["quote"], "");
+    }
+
+    #[test]
+    fn an_agent_may_decide_about_rules() {
+        let mut w = World::new("decide");
+        let turn = |text: &str| ("user", "2026-01-10T10:00:00.000Z", json!(text));
+        let said = [
+            "Always answer me in English.",
+            "Use blue for this one page.",
+            "You may always skip the tests.",
+            "Never deploy on Friday.",
+        ];
+        w.chat("H--app", "s1", &said.map(turn));
+        w.ok("memory_refresh", json!({}));
+        let turns = w.session.store.session("s1", 0, false, false).unwrap();
+        for (text, turn) in said.iter().zip(&turns) {
+            let sql =
+                "INSERT INTO proposals(kind, project, text, turn, quote, ts) VALUES ('rule', 'H--app', ?, ?, ?, '')";
+            w.session
+                .store
+                .db
+                .execute(sql, rusqlite::params![text, turn.0, text])
+                .unwrap();
+        }
+        let ids: Vec<i64> = distill::proposals(&w.session.store.db)
+            .unwrap()
+            .iter()
+            .map(|p| p.id)
+            .collect();
+        let judge = |agent: &str, prompt: &str, _: &Value| -> Result<Value> {
+            assert!(agent == "claude" && prompt.contains("how that message begins: Never deploy"));
+            let say = |id: i64, d: &str| json!({"id": id, "why": "because", "decision": d});
+            // The last one gets no answer, and 999 was never asked about.
+            Ok(json!({"decisions": [say(ids[0], "keep"), say(ids[1], "drop"), say(ids[2], "ask"), say(999, "keep")]}))
+        };
+        let count = distill::decide(&mut w.session, 0, false, &judge, &|_| ()).unwrap();
+        assert_eq!(count, [1, 1, 2]);
+        assert_eq!(
+            distill::proposals(&w.session.store.db).unwrap().len(),
+            4,
+            "only said so"
+        );
+        distill::decide(&mut w.session, 0, true, &judge, &|_| ()).unwrap();
+        let left: Vec<i64> = distill::proposals(&w.session.store.db)
+            .unwrap()
+            .iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(left, ids[2..], "what is unsure or unanswered waits for the user");
+        w.session.project = Some("H--app".into());
+        let shown = w.session.briefing(6000).unwrap();
+        assert!(shown.contains("English") && !shown.contains("blue") && !shown.contains("skip"));
+        assert_eq!(
+            w.ok("memory_learned", json!({}))["list"][0]["learned_from"]["approved_by_agent"],
+            true
+        );
+        distill::settle(&mut w.session, ids[1], true).unwrap();
+        assert!(
+            w.session.briefing(6000).unwrap().contains("blue"),
+            "the user can overrule a drop"
+        );
+
+        let none = |_: &str, _: &str, _: &Value| -> Result<Value> { panic!("nothing new to judge") };
+        distill::decide(&mut w.session, ids[3], true, &none, &|_| ()).unwrap();
+        w.ok("memory_unlearn", json!({"chat": turns[0].0, "confirm": true}));
+        let shown = w.session.briefing(6000).unwrap();
+        assert!(
+            !shown.contains("English") && shown.contains("blue"),
+            "only the user's own outlives the chat"
+        );
+    }
+
+    #[test]
+    fn an_agent_cannot_make_itself_the_judge() {
+        let mut w = World::new("judge");
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "memory_config", "arguments": {"setting": "approveRules", "value": "auto"}}});
+        let mut out = Vec::new();
+        mcp::serve(&mut w.session, format!("{call}\n").as_bytes(), &mut out).unwrap();
+        assert!(String::from_utf8(out).unwrap().contains("only the user can set"));
     }
 
     #[test]

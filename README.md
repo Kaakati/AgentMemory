@@ -150,8 +150,8 @@ are not a security barrier: an agent that words the command differently gets pas
 | Graph | See what a name is linked to, since when and who said so, and how two names are connected |
 | System | Follow indexing and learning, and change their settings |
 
-Your agents can search, teach, correct and delete through MCP tools. Approving the rules found in your chats and enforcing
-guards is left to you.
+Your agents can search, teach, correct and delete through MCP tools. Enforcing guards is left to you. So is approving the
+rules found in your chats, unless you [hand that over](#learning-from-finished-chats).
 
 <details>
 <summary>All 18 MCP tools</summary>
@@ -189,7 +189,7 @@ What you can do about it:
 - **Stop the reading:** `agentmemory config distill off`. Search, guards and the notes you teach keep working.
 - **Keep a project out:** `agentmemory private <folder>` keeps its chats out of normal searches and out of the reading.
 - **Delete:** `agentmemory rm` deletes messages from this memory and overwrites their text. Deleting a chat also deletes the
-  notes and facts drawn from it; rules you approved stay, without the quote. The agent's own transcript file keeps its copy.
+  notes and facts drawn from it; rules you approved yourself stay, without the quote. The agent's own transcript file keeps its copy.
 
 What to know:
 
@@ -222,13 +222,20 @@ flowchart LR
   I -->|nothing new| H
   I -->|replaces one| L[Old wording kept<br>as history]
   I -->|new| J[Lessons, decisions,<br>how-tos, facts: saved]
-  I -->|new| K[Rules, preferences:<br>wait for you]
+  I -->|new| K[Rules, preferences:<br>wait for you, or for an<br>agent if you allow it]
 ```
 
 - **It can only propose.** The reading agent has no shell and no memory tools, so text planted in an old chat cannot make
   it act.
 - **You approve the rules it finds**, because rules steer every later session. `agentmemory pending` lists them; answer
   with `approve` or `reject`.
+- **Or let an agent decide.** `agentmemory decide` has the agent a chat was held with judge the waiting rules and say why;
+  `--yes` applies its answers. `agentmemory config approveRules auto` does that for every new rule.
+  - It is told to drop what was meant for one task or came from another agent, and to leave to you what contradicts a rule
+    or lets agents skip a check, gain access, spend money or delete something.
+  - Rules it keeps are marked "approved by an agent", and go when their chat is deleted.
+  - You can still approve a rule it dropped, with `agentmemory approve <id>`.
+  - An agent that tries to turn this on is refused.
 - **Your words weigh more.** A decision or rule needs a quote from you. A lesson that rests on an agent's own report is
   labelled that way wherever it is shown.
 - **Repeats are caught.** Embeddings find similar notes, then a model decides whether the new one adds nothing, says more
@@ -236,7 +243,7 @@ flowchart LR
   0.71. On 104 real and 16 made-up pairs, Claude Sonnet found all 16 repeats and conflicts, with one false alarm. When two
   notes conflict, the later chat wins.
 - **The cost has a ceiling.** At most 40 readings a day, newest chats first, some with a short second question to compare
-  notes. Claude chats use Haiku, with Sonnet for the comparisons. Codex chats use Codex's default model.
+  notes, or to judge rules if you allow it. Claude chats use Haiku, with Sonnet for those questions. Codex chats use Codex's default model.
   `agentmemory config distillDaily 10` lowers the limit.
 
 `agentmemory distill --k 5` does five readings now and prints every entry, kept or refused. `agentmemory tidy` looks for

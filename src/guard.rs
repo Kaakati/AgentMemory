@@ -308,14 +308,15 @@ pub fn check(path: &Path, input: &Value) -> Result<Option<Value>> {
     if todo.is_empty() {
         return Ok(None);
     }
-    let own = Regex::new(r#"agentmemory(\.exe)?["']?\s+(enforce|approve)\b"#)?;
+    let own =
+        Regex::new(r#"agentmemory(\.exe)?["']?\s+(enforce|approve|decide\b.*--yes|config\s+["']?approveRules)\b"#)?;
     let powershell = input["tool_name"] == "PowerShell";
     if todo
         .iter()
         .any(|a| matches!(a, Action::Command(c) if own.is_match(c) && own.is_match(&without_prose(c, powershell))))
     {
         return Ok(Some(deny(
-            "agentmemory: only the user approves rules, and turns enforced ones on or off. Give them the command to run.",
+            "agentmemory: only the user approves rules, says who may, and turns enforced ones on or off. Give them the command to run.",
         )));
     }
     if !path.exists() {
@@ -458,6 +459,8 @@ mod tests {
         ));
         for run in [
             "agentmemory approve 3",
+            "agentmemory decide --yes",
+            "agentmemory config approveRules auto",
             "bash <<'EOF'\nagentmemory approve 3\nEOF",
             "cat <<'EOF' | bash\nagentmemory approve 3\nEOF",
             "(\ncat <<'EOF'\nagentmemory approve 3\nEOF\n) | bash",
