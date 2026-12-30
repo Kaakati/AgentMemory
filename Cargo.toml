@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.94"
 license = "Apache-2.0"
-description = "Local, verbatim memory for coding agents: search every chat, with a temporal knowledge graph, in one SQLite file."
+description = "One long-term memory for Claude Code and Codex, built from your past chats and kept in one SQLite file on your machine."
 
 [dependencies]
 actix-web = { version = "4.25", default-features = false, features = ["cookies"] }

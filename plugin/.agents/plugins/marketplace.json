@@ -4,7 +4,7 @@
     {
       "name": "agentmemory",
       "source": "./agentmemory",
-      "description": "Remembers every chat with your coding agents, on this machine"
+      "description": "One long-term memory for Claude Code and Codex, built from your past chats and kept on your machine"
     }
   ]
 }

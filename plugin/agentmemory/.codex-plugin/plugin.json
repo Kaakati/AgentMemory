@@ -1,7 +1,7 @@
 {
   "name": "agentmemory",
   "version": "{{VERSION}}",
-  "description": "Remembers every chat with your coding agents, on this machine. Learn, edit and unlearn over MCP.",
+  "description": "One long-term memory for Claude Code and Codex, built from your past chats and kept on your machine. Learn, edit and unlearn over MCP.",
   "author": { "name": "AgentMemory" },
   "license": "Apache-2.0",
   "skills": "./skills/",
@@ -11,7 +11,7 @@
   },
   "interface": {
     "displayName": "AgentMemory",
-    "shortDescription": "Local long-term memory across coding agents",
+    "shortDescription": "One long-term memory for Claude Code and Codex",
     "developerName": "AgentMemory",
     "category": "Productivity",
     "capabilities": ["Interactive", "Read", "Write"]
