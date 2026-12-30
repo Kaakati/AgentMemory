@@ -263,6 +263,45 @@ fn patched(command: &str) -> Vec<Action> {
     out
 }
 
+/// A command without the text it only writes to a file or a commit message: quoted bodies handed to cat, tee or git.
+/// When in doubt nothing is left out: the body has no end, the line has a second one, or something here could run it.
+fn without_prose(command: &str, powershell: bool) -> String {
+    let opener = if powershell {
+        r"^(?:[^|]*;)?\s*git\s[^|;&(`]*@(')\s*$"
+    } else {
+        r#"^(?:[^|]*(?:&&|;))?\s*(?:(?:cat|tee)\b[^|;&(`]*|git\s[^|;&(`]*(?:\$\(cat\s*)?)<<-?\s*['"](\w+)['"][^|;&(`]*$"#
+    };
+    let opener = Regex::new(opener).expect("a fixed pattern");
+    let runs = Regex::new(
+        r"(?i)\b(?:(?:ba|z|da|k|fi)?sh|pwsh|powershell|cmd|python\d*|py|node|perl|ruby|eval|exec|source|iex|xargs|chmod|invoke-expression)\b|(?:^|[\s;&(])\.[\s/\\]",
+    )
+    .expect("a fixed pattern");
+    let lines: Vec<&str> = command.lines().collect();
+    let (mut kept, mut at) = (Vec::new(), 0);
+    while let Some(line) = lines.get(at) {
+        kept.push(*line);
+        at += 1;
+        let Some(tag) = opener
+            .captures(line)
+            .filter(|_| powershell || line.matches("<<").count() == 1)
+        else {
+            continue;
+        };
+        let ends = |l: &&str| {
+            if powershell {
+                l.starts_with("'@")
+            } else {
+                l.trim() == &tag[1]
+            }
+        };
+        if let Some(body) = lines[at..].iter().position(ends) {
+            at += body;
+        }
+    }
+    let kept = kept.join("\n");
+    if runs.is_match(&kept) { command.to_owned() } else { kept }
+}
+
 /// Answers a PreToolUse hook: the reply to print, or nothing to let the call pass.
 pub fn check(path: &Path, input: &Value) -> Result<Option<Value>> {
     let todo = actions(input["tool_name"].as_str().unwrap_or_default(), &input["tool_input"]);
@@ -270,7 +309,11 @@ pub fn check(path: &Path, input: &Value) -> Result<Option<Value>> {
         return Ok(None);
     }
     let own = Regex::new(r#"agentmemory(\.exe)?["']?\s+(enforce|approve)\b"#)?;
-    if todo.iter().any(|a| matches!(a, Action::Command(c) if own.is_match(c))) {
+    let powershell = input["tool_name"] == "PowerShell";
+    if todo
+        .iter()
+        .any(|a| matches!(a, Action::Command(c) if own.is_match(c) && own.is_match(&without_prose(c, powershell))))
+    {
         return Ok(Some(deny(
             "agentmemory: only the user approves rules, and turns enforced ones on or off. Give them the command to run.",
         )));
@@ -394,6 +437,42 @@ mod tests {
             "Write",
             json!({"file_path": "no/such/Cargo.lock", "content": ""})
         ));
+    }
+
+    #[test]
+    fn text_that_names_an_owner_command_is_not_one() {
+        let refused = |tool: &str, command: &str| {
+            let input = json!({"tool_name": tool, "tool_input": {"command": command}});
+            check(Path::new("no-such-folder/memory.db"), &input).unwrap().is_some()
+        };
+        for text in [
+            "cat > README.md <<'EOF'\nagentmemory enforce 12\nEOF\nls",
+            "git add x && git commit -m \"$(cat <<'EOF'\nExplain agentmemory approve\nEOF\n)\"",
+            "git commit -qF - <<'EOF'\nExplain agentmemory approve\nEOF\ngit push",
+        ] {
+            assert!(!refused("Bash", text), "{text}");
+        }
+        assert!(!refused(
+            "PowerShell",
+            "git commit -m @'\nExplain agentmemory approve\n'@"
+        ));
+        for run in [
+            "agentmemory approve 3",
+            "bash <<'EOF'\nagentmemory approve 3\nEOF",
+            "cat <<'EOF' | bash\nagentmemory approve 3\nEOF",
+            "(\ncat <<'EOF'\nagentmemory approve 3\nEOF\n) | bash",
+            "cat <<EOF\n$(agentmemory approve 3)\nEOF",
+            "cat > a <<'EOF'\ntext\nEOF\nagentmemory approve 3",
+            "cat > a <<'EOF'\nagentmemory approve 3\nEOF\nbash a",
+            "cat > a <<'EOF'\nagentmemory approve 3\nEOF\n./a",
+            "cat > a <<'EOF'\nagentmemory approve 3",
+            "tee b <<'A'; cat <<'B'\ntext\nA\nagentmemory approve 3\nB",
+            "eval \"$(cat <<'EOF'\nagentmemory approve 3\nEOF\n)\"",
+            "cat > >(bash) <<'EOF'\nagentmemory approve 3\nEOF",
+        ] {
+            assert!(refused("Bash", run), "{run}");
+        }
+        assert!(refused("PowerShell", "iex @'\nagentmemory approve 3\n'@"));
     }
 
     #[test]
