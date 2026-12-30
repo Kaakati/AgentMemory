@@ -1,0 +1,8 @@
+*
+!.gitignore
+!README.md
+!make.py
+!recall.py
+!score.py
+!answer.py
+!2026-12-30.csv
