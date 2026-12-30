@@ -349,8 +349,9 @@ written to touch one. Those requests were made up for the test, so expect it to 
 | | |
 |---|---|
 | Agent session before its first search | about 10 MB of RAM |
-| While searching | about 0.6 GB, released after two idle minutes. The next search then takes about two seconds longer |
-| A search with five or six angles | about 8 seconds, with three such searches running at once |
+| While searching | about 0.65 GB, and up to 1 GB for a moment while results are ranked. Released after two idle minutes; the next search then takes about a second longer |
+| A search for one question | 0.6 to 0.9 seconds |
+| A search with six angles | 1.4 to 2.1 seconds |
 | Search index, once loaded | about 80 MB for 380,000 passages |
 | Indexing | 0.6 GB on the CPU, up to 2.2 GB for a large job on the graphics card, in a process that ends when it is done |
 | Disk | 2.4 GB for 380,000 passages, plus the models |

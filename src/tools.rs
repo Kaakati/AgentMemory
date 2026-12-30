@@ -7,7 +7,7 @@ use crate::graph;
 use crate::guard::{self, Guard};
 use crate::ingest;
 use crate::learned::{self, EVERYWHERE, Note};
-use crate::search::{Hit, Sort, by_date, fuse, interleave, rerank_docs, search};
+use crate::search::{Ask, Hit, Sort, by_date, fuse, interleave, rerank_docs, search};
 use crate::store::{Doc, Filters, OPEN, PRIVATE, Store, cosine};
 use crate::text::{excerpt, file_name, identifiers, parse_time, project_key};
 use anyhow::{Context, Result, bail, ensure};
@@ -206,26 +206,27 @@ impl Session {
         } else {
             (50, Sort::Relevance)
         };
-        let first = search(&self.store, &*self.encoder, query, depth, &filters, order, rerank)?;
-        let (mut hits, mut warning) = (first.hits, first.warning);
-        if !angles.is_empty() {
-            let mut lists = vec![hits];
-            for angle in angles {
-                let query = text_arg(angle, "query").context("every entry of `also` needs a query")?;
-                let mut scope = a.clone();
-                for bound in ["since", "until"] {
-                    if text_arg(angle, bound).is_some() {
-                        scope[bound] = angle[bound].clone();
-                    }
+        let mut asks = vec![Ask { query, filters }];
+        for angle in angles {
+            let query = text_arg(angle, "query").context("every entry of `also` needs a query")?;
+            let mut scope = a.clone();
+            for bound in ["since", "until"] {
+                if text_arg(angle, bound).is_some() {
+                    scope[bound] = angle[bound].clone();
                 }
-                let filters = self.filters(&scope)?;
-                let found = search(&self.store, &*self.encoder, query, depth, &filters, order, false)?;
-                warning = warning.or(found.warning);
-                lists.push(found.hits);
             }
-            hits = fuse(lists, k);
-            by_date(&mut hits, sort);
+            let filters = self.filters(&scope)?;
+            asks.push(Ask { query, filters });
         }
+        let found = search(&self.store, &*self.encoder, &asks, depth, order, rerank)?;
+        let (mut lists, warning) = (found.lists, found.warning);
+        let hits = if angles.is_empty() {
+            lists.remove(0)
+        } else {
+            let mut hits = fuse(lists, k);
+            by_date(&mut hits, sort);
+            hits
+        };
         let mut out = json!({});
         let facts = graph::facts_for(&self.store, query, self.vis(), 8)?;
         if !facts.is_empty() {
@@ -308,19 +309,20 @@ impl Session {
             "pass queries (3 to 8 short ones, a different angle each) or chat (the id of any turn)"
         );
         let filters = self.filters(a)?;
-        let mut lists = Vec::new();
-        let mut warning = None;
-        for q in queries {
-            let found = search(&self.store, &*self.encoder, q, n, &filters, Sort::Relevance, false)?;
-            warning = warning.or(found.warning);
-            lists.push(found.hits);
-        }
-        let mut hits = interleave(lists, n);
+        let asks: Vec<Ask> = queries
+            .into_iter()
+            .map(|query| Ask {
+                query,
+                filters: filters.clone(),
+            })
+            .collect();
+        let found = search(&self.store, &*self.encoder, &asks, n, Sort::Relevance, false)?;
+        let mut hits = interleave(found.lists, n);
         hits.sort_by(|a, b| a.doc.ts.cmp(&b.doc.ts).then(a.doc.id.cmp(&b.doc.id)));
         let mut out = lines(hits.iter().map(|h| (&h.doc, Some(h.passage.as_str()))).collect());
         out["showing"] =
             json!("turns that match any of the queries, oldest first; a later line can undo an earlier one");
-        if let Some(w) = warning {
+        if let Some(w) = found.warning {
             out["warning"] = json!(w);
         }
         self.add_note(&mut out)?;

@@ -2,7 +2,7 @@
 
 use crate::encoder::Encoder;
 use crate::store::{Doc, Filters, Store, cosine};
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use std::collections::HashMap;
 
 /// Reciprocal rank fusion's usual constant: how slowly a lower rank loses weight.
@@ -22,9 +22,15 @@ pub struct Hit {
     pub passage: String,
 }
 
-/// `warning` is set when half of the search did not run, so nobody reads a thin answer as a complete one.
+/// One query and where it looks.
+pub struct Ask<'a> {
+    pub query: &'a str,
+    pub filters: Filters,
+}
+
+/// The hits of every query, in the order asked. `warning` is set when half of the search did not run, so nobody reads a thin answer as a complete one.
 pub struct Found {
-    pub hits: Vec<Hit>,
+    pub lists: Vec<Vec<Hit>>,
     pub warning: Option<String>,
 }
 
@@ -38,31 +44,72 @@ fn per_doc(chunks: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
         .collect()
 }
 
-pub fn search(
-    store: &Store,
-    encoder: &dyn Encoder,
-    query: &str,
-    n: usize,
-    filters: &Filters,
-    sort: Sort,
-    rerank: bool,
-) -> Result<Found> {
-    let sparse = per_doc(store.sparse(query, POOL * 4, filters)?);
+/// Searches for several things in one go. Only the first is put in precise order, and only if `rerank` asks for it.
+///
+/// The models run beside the database work, so neither waits for the other.
+pub fn search(store: &Store, encoder: &dyn Encoder, asks: &[Ask], n: usize, sort: Sort, rerank: bool) -> Result<Found> {
+    let queries: Vec<&str> = asks.iter().map(|a| a.query).collect();
+    let (vectors, words) = std::thread::scope(|scope| {
+        let vectors = scope.spawn(|| encoder.embed_queries(&queries));
+        let words: Result<Vec<_>> = asks
+            .iter()
+            .map(|a| Ok(per_doc(store.sparse(a.query, POOL * 4, &a.filters)?)))
+            .collect();
+        let vectors = vectors.join().unwrap_or_else(|_| Err(anyhow!("the model crashed")));
+        (vectors, words)
+    });
     let mut warning = None;
-    let dense = match encoder
-        .embed_query(query)
-        .and_then(|q| store.dense(&q, POOL * 4, filters))
-    {
-        Ok(found) => per_doc(found),
-        Err(e) => {
-            warning = Some(format!(
+    let mut by_meaning = |i: usize, filters: &Filters| {
+        let found = match &vectors {
+            Ok(v) => store.dense(&v[i], POOL * 4, filters),
+            Err(e) => Err(anyhow!("{e:#}")),
+        };
+        found.map(per_doc).unwrap_or_else(|e| {
+            warning.get_or_insert(format!(
                 "search by meaning failed, so these hits match by keyword only: {e:#}"
             ));
             vec![]
-        }
+        })
     };
+    let mut gathered = asks.iter().zip(words?).enumerate().map(|(i, (ask, sparse))| {
+        let dense = by_meaning(i, &ask.filters);
+        gather(store, &dense, &sparse, n, &ask.filters)
+    });
+    let Some(mut first) = gathered.next().transpose()? else {
+        return Ok(Found {
+            lists: vec![],
+            warning: None,
+        });
+    };
+    let precise = sort == Sort::Relevance && rerank;
+    let (scores, rest) = std::thread::scope(|scope| {
+        let scores = precise.then(|| scope.spawn(|| relevance(encoder, queries[0], &first)));
+        let rest: Result<Vec<_>> = gathered.collect();
+        let scores = scores.map(|s| s.join().unwrap_or_else(|_| Err(anyhow!("the model crashed"))));
+        (scores, rest)
+    });
+    match scores {
+        Some(Ok(scores)) => first = in_order(first, scores),
+        Some(Err(e)) => {
+            warning.get_or_insert(format!(
+                "the precise ranking failed, so this order is approximate: {e:#}"
+            ));
+        }
+        None => {}
+    }
+    let mut lists = vec![first];
+    lists.extend(rest?);
+    for hits in &mut lists {
+        by_date(hits, sort);
+        hits.truncate(n);
+    }
+    Ok(Found { lists, warning })
+}
+
+/// Joins what was found by meaning and by keyword, best first.
+fn gather(store: &Store, dense: &[(i64, i64)], sparse: &[(i64, i64)], n: usize, filters: &Filters) -> Result<Vec<Hit>> {
     let mut scores: HashMap<i64, (f32, i64)> = HashMap::new();
-    for list in [&dense, &sparse] {
+    for list in [dense, sparse] {
         for (rank, (chunk, doc)) in list.iter().enumerate() {
             scores.entry(*doc).or_insert((0.0, *chunk)).0 += 1.0 / (RRF + rank as f32 + 1.0);
         }
@@ -80,18 +127,7 @@ pub fn search(
             });
         }
     }
-    match sort {
-        Sort::Relevance if rerank => {
-            if let Err(e) = order(encoder, query, &mut hits) {
-                warning.get_or_insert(format!(
-                    "the precise ranking failed, so this order is approximate: {e:#}"
-                ));
-            }
-        }
-        _ => by_date(&mut hits, sort),
-    }
-    hits.truncate(n);
-    Ok(Found { hits, warning })
+    Ok(hits)
 }
 
 /// Puts hits in order of time if that is the order asked for. An undated row sorts last either way.
@@ -124,13 +160,14 @@ pub fn fuse(lists: Vec<Vec<Hit>>, n: usize) -> Vec<Hit> {
     ranked.into_iter().take(n).map(|(_, hit)| hit).collect()
 }
 
-fn order(encoder: &dyn Encoder, query: &str, hits: &mut Vec<Hit>) -> Result<()> {
-    let texts: Vec<&str> = hits.iter().map(|h| h.passage.as_str()).collect();
-    let scores = encoder.rerank(query, &texts)?;
-    let mut scored: Vec<_> = scores.into_iter().zip(std::mem::take(hits)).collect();
+fn relevance(encoder: &dyn Encoder, query: &str, hits: &[Hit]) -> Result<Vec<f32>> {
+    encoder.rerank(query, &hits.iter().map(|h| h.passage.as_str()).collect::<Vec<_>>())
+}
+
+fn in_order(hits: Vec<Hit>, scores: Vec<f32>) -> Vec<Hit> {
+    let mut scored: Vec<_> = scores.into_iter().zip(hits).collect();
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-    hits.extend(scored.into_iter().map(|(_, h)| h));
-    Ok(())
+    scored.into_iter().map(|(_, h)| h).collect()
 }
 
 /// Puts turns gathered by several searches in order for one question.
@@ -151,8 +188,8 @@ pub fn rerank_docs(store: &Store, encoder: &dyn Encoder, query: &str, ids: &[i64
             doc,
         });
     }
-    order(encoder, query, &mut hits)?;
-    Ok(hits)
+    let scores = relevance(encoder, query, &hits)?;
+    Ok(in_order(hits, scores))
 }
 
 /// One question's hits after another's, taking turns, so every angle gets its share.

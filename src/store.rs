@@ -17,6 +17,8 @@ use std::path::Path;
 pub const OPEN: i64 = 0;
 pub const PRIVATE: i64 = 1;
 pub const HIDDEN: i64 = 2;
+/// With fewer messages than this to look in, a keyword search lists them first.
+const FEW: i64 = 20_000;
 
 const SCHEMA_VERSION: i64 = 1;
 const SCHEMA: &str = "
@@ -447,10 +449,24 @@ impl Store {
             return Ok(vec![]);
         };
         let (cond, args) = f.sql();
-        let sql = format!(
-            "SELECT c.id, c.doc FROM fts JOIN chunks c ON c.id = fts.rowid JOIN docs d ON d.id = c.doc
-              WHERE fts MATCH ? AND {cond} ORDER BY bm25(fts) LIMIT {k}"
-        );
+        let few = f.narrows() && {
+            let sql = format!("SELECT count(*) FROM (SELECT 1 FROM docs d WHERE {cond} LIMIT {FEW})");
+            let mut stmt = self.db.prepare_cached(&sql)?;
+            stmt.query_row(params_from_iter(args.iter()), |r| r.get::<_, i64>(0))? < FEW
+        };
+        // Both give the same answer. The index sorts by rank itself, so the second stops at the last row it needs, but
+        // with few messages allowed it would look up nearly every match before finding enough.
+        let sql = if few {
+            format!(
+                "SELECT fts.rowid, (SELECT doc FROM chunks WHERE id = fts.rowid) FROM fts WHERE fts MATCH ? AND +fts.rowid IN
+                  (SELECT c.id FROM docs d JOIN chunks c ON c.doc = d.id WHERE {cond}) ORDER BY fts.rank LIMIT {k}"
+            )
+        } else {
+            format!(
+                "SELECT c.id, c.doc FROM fts CROSS JOIN chunks c ON c.id = fts.rowid CROSS JOIN docs d ON d.id = c.doc
+                  WHERE fts MATCH ? AND {cond} ORDER BY fts.rank LIMIT {k}"
+            )
+        };
         let mut stmt = self.db.prepare_cached(&sql)?;
         let args = std::iter::once(Sql::from(matching)).chain(args);
         Ok(stmt

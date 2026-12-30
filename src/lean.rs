@@ -42,13 +42,21 @@ impl Words {
 
 /// The model without its table, made once next to the original.
 pub fn model(dir: &Path) -> Result<PathBuf> {
-    let path = dir.join("model_lean.onnx");
+    made_once(dir.join("model_lean.onnx"), || {
+        without_table(&std::fs::read(dir.join("model_quantized.onnx"))?)
+    })
+}
+
+/// A file that is made from another the first time it is needed.
+pub fn made_once(path: PathBuf, make: impl FnOnce() -> Result<Vec<u8>>) -> Result<PathBuf> {
     if !path.exists() {
-        let lean = without_table(&std::fs::read(dir.join("model_quantized.onnx"))?)?;
-        // Another process may be doing the same.
-        let tmp = dir.join(format!("model_lean.{}.part", std::process::id()));
-        std::fs::write(&tmp, lean)?;
-        std::fs::rename(&tmp, &path)?;
+        let tmp = path.with_extension(format!("{}.part", std::process::id()));
+        std::fs::write(&tmp, make()?)?;
+        if let Err(e) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            // Another process may have made the same file first, and have it open.
+            ensure!(path.exists(), "saving {}: {e}", path.display());
+        }
     }
     Ok(path)
 }

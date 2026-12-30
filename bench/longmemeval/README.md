@@ -57,7 +57,7 @@ The effect of each change was not measured on answers separately.
 - In all 13 wrong answers, every marked message had reached the reader. Some of these are open to argument: for the
   time from 19 January to 10 April the benchmark expects 15 weeks, and it is 11 and a half.
 - Other projects used other models, limits and graders, so their scores are not a like-for-like comparison.
-- A call with five or six searches took about 8 seconds, with three running at once.
+- A call with five or six searches took about 8 seconds, with three running at once. Searches have been made faster since.
 
 Every question's result: [first run](2026-12-30.csv), [now](2026-12-30-b.csv).
 

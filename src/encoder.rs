@@ -6,12 +6,13 @@
 use crate::config::Gpu;
 use crate::lean::{self, Words};
 use anyhow::{Context, Result, anyhow, bail};
-use rten::{Model, NodeId, ValueOrView};
+use rten::{Model, ModelOptions, NodeId, RunOptions, ThreadPool, ValueOrView};
 use rten_tensor::NdTensor;
 use rten_tensor::prelude::*;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokenizers::{EncodeOptions, Tokenizer};
@@ -23,6 +24,9 @@ const EMBED_MAX_TOKENS: usize = 2048;
 const RERANK_MAX_TOKENS: usize = 1024;
 const RERANK_MAX_CHARS: usize = 3500;
 const BATCH: usize = 16;
+/// Rows run side by side at most. Each needs up to 60 MB while it runs, and more than four gain little, because long
+/// rows wait for memory rather than for a core.
+const SIDE_BY_SIDE: usize = 4;
 /// Models take hundreds of megabytes, and an agent session can stay open for days after its last search.
 const IDLE: Duration = Duration::from_secs(120);
 /// Below this many passages the CPU finishes before a GPU has loaded the model.
@@ -84,6 +88,10 @@ const RERANK_FILES: [Remote; 2] = [
 /// What search and ingest need from a model. Tests supply a deterministic stand-in.
 pub trait Encoder: Send + Sync {
     fn embed_query(&self, query: &str) -> Result<Vec<f32>>;
+    /// The same vectors as one call for each query, sooner.
+    fn embed_queries(&self, queries: &[&str]) -> Result<Vec<Vec<f32>>> {
+        queries.iter().map(|q| self.embed_query(q)).collect()
+    }
     fn embed_docs(&self, docs: &[&str]) -> Result<Vec<Vec<f32>>>;
     /// One relevance score per document, higher is better.
     fn rerank(&self, query: &str, docs: &[&str]) -> Result<Vec<f32>>;
@@ -105,9 +113,12 @@ impl Net {
         } else {
             dir.join("model_quantized.onnx")
         };
+        // The small ranking model runs dozens of times a search, so its weights are laid out for that once, at loading.
+        let mut options = ModelOptions::with_all_ops();
+        options.prepack_weights(!embed);
         // SAFETY: mapped files must not change while they are in use. These are written under another name, checked,
         // renamed into place, and never written again.
-        let model = unsafe { Model::load_mmap(&path) }.map_err(|e| anyhow!("loading {}: {e}", dir.display()))?;
+        let model = unsafe { options.load_mmap(&path) }.map_err(|e| anyhow!("loading {}: {e}", dir.display()))?;
         let words = embed.then(|| Words::open(dir)).transpose()?;
         Ok(Net { model, words })
     }
@@ -116,8 +127,43 @@ impl Net {
         self.model.node_id(name).map_err(|e| anyhow!("{name}: {e}"))
     }
 
+    /// Runs every row by itself, so that no row changes another's numbers, with several at a time.
+    fn run_each(&self, rows: &[Vec<i32>], output: &str) -> Result<Vec<Vec<f32>>> {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let workers = rows.len().min(SIDE_BY_SIDE).min(cores.div_ceil(2));
+        if workers < 2 {
+            return rows
+                .iter()
+                .map(|row| Ok(self.run(std::slice::from_ref(row), 0, output, None)?.remove(0)))
+                .collect();
+        }
+        // The longest go first, so that none is left running alone at the end.
+        let mut order: Vec<usize> = (0..rows.len()).collect();
+        order.sort_by_key(|&i| std::cmp::Reverse(rows[i].len()));
+        let next = AtomicUsize::new(0);
+        let work = || -> Result<Vec<(usize, Vec<f32>)>> {
+            let one = RunOptions::default().with_thread_pool(Some(Arc::new(ThreadPool::with_num_threads(1))));
+            let mut done = Vec::new();
+            while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let row = std::slice::from_ref(&rows[i]);
+                done.push((i, self.run(row, 0, output, Some(one.clone()))?.remove(0)));
+            }
+            Ok(done)
+        };
+        let mut out = vec![Vec::new(); rows.len()];
+        std::thread::scope(|scope| {
+            let running: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
+            for worker in running {
+                for (i, row) in worker.join().map_err(|_| anyhow!("a model run crashed"))?? {
+                    out[i] = row;
+                }
+            }
+            Ok(out)
+        })
+    }
+
     /// Runs right-padded token rows and returns the named output as one flat vector per row.
-    fn run(&self, rows: &[Vec<i32>], pad: i32, output: &str) -> Result<Vec<Vec<f32>>> {
+    fn run(&self, rows: &[Vec<i32>], pad: i32, output: &str, options: Option<RunOptions>) -> Result<Vec<Vec<f32>>> {
         let width = rows.iter().map(Vec::len).max().unwrap_or(0);
         let shape = [rows.len(), width];
         let ids = NdTensor::from_fn(shape, |[r, c]| rows[r].get(c).copied().unwrap_or(pad));
@@ -136,7 +182,7 @@ impl Net {
         }
         let [out] = self
             .model
-            .run_n(inputs, [self.node(output)?], None)
+            .run_n(inputs, [self.node(output)?], options)
             .map_err(|e| anyhow!("model run failed: {e}"))?;
         let out: NdTensor<f32, 2> = out.try_into().map_err(|e| anyhow!("unexpected {output}: {e:?}"))?;
         Ok((0..rows.len()).map(|r| out.slice(r).to_vec()).collect())
@@ -204,19 +250,24 @@ impl LocalEncoder {
         slot: impl Fn(&mut Loaded) -> &mut Option<Arc<T>>,
         load: impl FnOnce() -> Result<T>,
     ) -> Result<Arc<T>> {
+        if let Some(part) = slot(&mut self.in_use()) {
+            return Ok(part.clone());
+        }
+        // Not locked while loading, so that two parts can load at the same time.
+        let part = Arc::new(load()?);
+        *slot(&mut self.in_use()) = Some(part.clone());
+        Ok(part)
+    }
+
+    /// What is loaded, marked as used just now.
+    fn in_use(&self) -> MutexGuard<'_, Loaded> {
         let mut loaded = lock(&self.loaded);
         // A time is there exactly as long as a thread watches it.
         if loaded.used.replace(Instant::now()).is_none() {
             let (shared, idle) = (self.loaded.clone(), self.idle);
             std::thread::spawn(move || release_when_idle(&shared, idle));
         }
-        if let Some(part) = slot(&mut loaded) {
-            return Ok(part.clone());
-        }
-        let part = Arc::new(load()?);
-        *slot(&mut loaded) = Some(part.clone());
-        loaded.used = Some(Instant::now());
-        Ok(part)
+        loaded
     }
 
     /// Downloads the models every search needs. The one for the GPU comes with the first job that uses it.
@@ -243,15 +294,8 @@ impl LocalEncoder {
         let mut out = vec![Vec::new(); texts.len()];
         for group in order.chunks(BATCH) {
             let rows: Vec<Vec<i32>> = group.iter().map(|&i| std::mem::take(&mut tokens[i])).collect();
-            for (&i, mut vector) in group.iter().zip(self.embed_rows(&rows)?) {
-                if vector.len() != DIM || vector.iter().any(|x| !x.is_finite()) {
-                    bail!(
-                        "the embedding model returned an unusable vector of {} dimensions",
-                        vector.len()
-                    );
-                }
-                normalize(&mut vector);
-                out[i] = vector;
+            for (&i, vector) in group.iter().zip(self.embed_rows(&rows)?) {
+                out[i] = usable(vector)?;
             }
         }
         Ok(out)
@@ -274,13 +318,31 @@ impl LocalEncoder {
         let dir = self.dir.join("embed");
         ensure_files(&dir, &EMBED_FILES)?;
         self.part(|l| &mut l.embed, || Net::load(&dir, true))?
-            .run(rows, 0, "sentence_embedding")
+            .run(rows, 0, "sentence_embedding", None)
     }
 }
 
+/// A vector of length one, if the model gave one that can be used.
+fn usable(mut vector: Vec<f32>) -> Result<Vec<f32>> {
+    if vector.len() != DIM || vector.iter().any(|x| !x.is_finite()) {
+        bail!(
+            "the embedding model returned an unusable vector of {} dimensions",
+            vector.len()
+        );
+    }
+    normalize(&mut vector);
+    Ok(vector)
+}
+
+/// The published file is in an older format that has to be converted before use, so a converted copy is made once.
 fn load_tokenizer(dir: &Path) -> Result<Tokenizer> {
-    tokenizers::from_file(dir.join("tokenizer.json"))
-        .map_err(|e| anyhow!("loading the tokenizer in {}: {e}", dir.display()))
+    let failed = |e: tokenizers::Error| anyhow!("loading the tokenizer in {}: {e}", dir.display());
+    let path = lean::made_once(dir.join("tokenizer_v2.json"), || {
+        let published = std::fs::read_to_string(dir.join("tokenizer.json"))?;
+        let converted = tokenizers::canonicalize_str(&published).map_err(|e| failed(e.into()))?;
+        Ok(converted.into())
+    })?;
+    tokenizers::from_json_file(path).map_err(failed)
 }
 
 /// Token ids cut to `max`, keeping the closing special token.
@@ -299,7 +361,29 @@ fn encode(tokenizer: &Tokenizer, input: impl Into<tokenizers::Inputs>, max: usiz
 
 impl Encoder for LocalEncoder {
     fn embed_query(&self, query: &str) -> Result<Vec<f32>> {
-        Ok(self.embed_texts(&[format!("{QUERY_PREFIX}{query}")])?.remove(0))
+        Ok(self.embed_queries(&[query])?.remove(0))
+    }
+
+    fn embed_queries(&self, queries: &[&str]) -> Result<Vec<Vec<f32>>> {
+        let dir = self.dir.join("embed");
+        ensure_files(&dir, &EMBED_FILES)?;
+        let (tokenizer, net) = std::thread::scope(|scope| {
+            let net = scope.spawn(|| self.part(|l| &mut l.embed, || Net::load(&dir, true)));
+            let tokenizer = self.part(|l| &mut l.tokenizer, || load_tokenizer(&dir));
+            (
+                tokenizer,
+                net.join().unwrap_or_else(|_| Err(anyhow!("loading the model crashed"))),
+            )
+        });
+        let (tokenizer, net) = (tokenizer?, net?);
+        let rows = queries
+            .iter()
+            .map(|q| encode(&tokenizer, format!("{QUERY_PREFIX}{q}"), EMBED_MAX_TOKENS))
+            .collect::<Result<Vec<_>>>()?;
+        net.run_each(&rows, "sentence_embedding")?
+            .into_iter()
+            .map(usable)
+            .collect()
     }
 
     fn embed_docs(&self, docs: &[&str]) -> Result<Vec<Vec<f32>>> {
@@ -311,12 +395,14 @@ impl Encoder for LocalEncoder {
         ensure_files(&dir, &RERANK_FILES)?;
         let net = self.part(|l| &mut l.rerank, || Net::load(&dir, false))?;
         let tokenizer = self.part(|l| &mut l.rerank_tokenizer, || load_tokenizer(&dir))?;
-        docs.iter()
+        let rows = docs
+            .iter()
             .map(|doc| {
                 let doc = &doc[..doc.floor_char_boundary(RERANK_MAX_CHARS)];
-                Ok(net.run(&[encode(&tokenizer, (query, doc), RERANK_MAX_TOKENS)?], 0, "logits")?[0][0])
+                encode(&tokenizer, (query, doc), RERANK_MAX_TOKENS)
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        Ok(net.run_each(&rows, "logits")?.iter().map(|score| score[0]).collect())
     }
 
     fn begin_job(&self, passages: usize) {
@@ -452,8 +538,8 @@ mod tests {
         let rows = vec![vec![2, 1500, 90_000, 262_143, 1], vec![2, 7, 1]];
         let lean = Net::load(&dir, true).unwrap();
         assert_eq!(
-            whole.run(&rows, 0, "sentence_embedding").unwrap(),
-            lean.run(&rows, 0, "sentence_embedding").unwrap()
+            whole.run(&rows, 0, "sentence_embedding", None).unwrap(),
+            lean.run(&rows, 0, "sentence_embedding", None).unwrap()
         );
         drop((whole, lean));
 
