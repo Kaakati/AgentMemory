@@ -577,12 +577,16 @@ impl Session {
             None => None,
             Some(EVERYWHERE) => Some(EVERYWHERE.into()),
             Some("here") => Some(
-                self.project
-                    .clone()
-                    .context("this session has no folder; name the project")?,
+                self.store.spelled(
+                    self.project
+                        .as_deref()
+                        .context("this session has no folder; name the project")?,
+                )?,
             ),
             // A folder path is taken as it is: nothing may have been said there yet.
-            Some(p) if p.contains(['/', '\\']) => Some(project_key(p.trim_end_matches(['/', '\\']))),
+            Some(p) if p.contains(['/', '\\']) => {
+                Some(self.store.spelled(&project_key(p.trim_end_matches(['/', '\\'])))?)
+            }
             Some(p) => Some(
                 self.store
                     .projects(p, self.vis())?

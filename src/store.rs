@@ -586,6 +586,13 @@ impl Store {
         Ok((total, rows))
     }
 
+    /// A project's key as it is already stored. Windows folders can be opened as `H:\Code` and as `h:\code`.
+    pub fn spelled(&self, key: &str) -> Result<String> {
+        let sql = "SELECT project FROM docs WHERE project = ? COLLATE NOCASE LIMIT 1";
+        let known = self.db.query_row(sql, [key], |r| r.get(0)).optional()?;
+        Ok(known.unwrap_or_else(|| key.to_owned()))
+    }
+
     /// Project keys for a name: exact, with worktrees and dot folders inside it, or the folder's last part.
     pub fn projects(&self, name: &str, vis: i64) -> Result<Vec<String>> {
         let mut stmt = self

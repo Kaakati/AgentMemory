@@ -32,8 +32,9 @@ AgentMemory covers the rest: what came up in a chat and never got written down.
 
 ## Install
 
-You need [Rust](https://rustup.rs) 1.94 or newer, and Claude Code or Codex. AgentMemory has only been tested on Windows with
-an NVIDIA card. The code supports Linux, macOS, and AMD and Intel cards, but nobody has tested them yet.
+You need [Rust](https://rustup.rs) 1.94 or newer, and at least one of the [agents below](#set-up-your-agent). AgentMemory has only
+been tested on Windows with an NVIDIA card. The code supports Linux, macOS, and AMD and Intel cards, but nobody has tested
+them yet.
 
 ```sh
 git clone https://github.com/Kaakati/AgentMemory
@@ -63,14 +64,11 @@ The installer builds the program and then:
 1. **Checks your graphics card**, and uses the CPU if there is none it can use.
 2. **Downloads the search models**: 340 MB, plus 1.2 GB for a graphics card.
 3. **Adds the `agentmemory` command** for your user.
-4. **Connects Claude Code and Codex**, whichever you have. `--agent claude` or `--agent codex` picks one.
+4. **Connects Claude Code and Codex**, whichever you have. [Other agents](#set-up-your-agent) take one command.
 5. **Indexes your existing chats** in the background, then starts on the readings described above.
 
-**Using Codex?** Open it, type `/hooks` and approve the five from agentmemory. Codex won't run them until you do. The
-memory tools work either way.
-
-Run the installer again to update or repair. To leave, run `agentmemory uninstall`. It disconnects both agents and keeps
-your memory in `~/.agentmemory`; delete that folder to remove the memory too.
+Run the installer again to update or repair. To leave, run `agentmemory uninstall`. It disconnects Claude Code and
+Codex and keeps your memory in `~/.agentmemory`; delete that folder to remove the memory too.
 
 <details>
 <summary>What each graphics card uses</summary>
@@ -89,6 +87,127 @@ The command is added on Windows by putting `~/.agentmemory/bin` on your user PAT
 `~/.local/bin`.
 
 </details>
+
+### Set up your agent
+
+Every agent searches the same memory, whichever one a chat was held with.
+
+| | Reads its chats | Memory tools | Reminders and guards | Learns from finished chats |
+|---|:-:|:-:|:-:|:-:|
+| Claude Code | ✓ | ✓ | ✓ | ✓ |
+| Codex | ✓ | ✓ | ✓ | ✓ |
+| Antigravity CLI | ✓ | ✓ | – | – |
+| opencode | ✓ | ✓ | – | – |
+| pi | ✓ | ✓ | – | – |
+| Other MCP clients | – | ✓ | – | – |
+
+Run the installer first, then open your agent below.
+
+<details>
+<summary><b>Claude Code</b></summary>
+
+The installer connects it. To connect only Claude Code:
+
+```sh
+agentmemory install --agent claude
+```
+
+Start a new session afterwards. `/mcp` should list agentmemory as connected.
+
+- **Chats read from:** `~/.claude/projects`, or `CLAUDE_CONFIG_DIR` if you set it
+- **Remove:** `agentmemory uninstall` (also disconnects Codex)
+
+</details>
+
+<details>
+<summary><b>Codex</b></summary>
+
+The installer connects it. To connect only Codex:
+
+```sh
+agentmemory install --agent codex
+```
+
+Then open Codex, type `/hooks` and approve the five from agentmemory. Codex won't run them until you do. The memory tools
+work either way.
+
+- **Chats read from:** `~/.codex/sessions` and `~/.codex/archived_sessions`, or the same folders in `CODEX_HOME`
+- **Remove:** `agentmemory uninstall` (also disconnects Claude Code)
+
+</details>
+
+<details>
+<summary><b>Antigravity</b></summary>
+
+For the command line version, `agy`:
+
+```sh
+agy mcp add agentmemory agentmemory mcp
+```
+
+`agy mcp list` should then show it as enabled. The command writes this to `~/.gemini/config/mcp_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "agentmemory": { "command": "agentmemory", "args": ["mcp"] }
+  }
+}
+```
+
+- **Chats read from:** `~/.gemini/antigravity-cli/brain`. Chats in the Antigravity desktop app are not read, and connecting
+  the app has not been tested.
+- **Remove:** `agy mcp remove agentmemory`
+
+</details>
+
+<details>
+<summary><b>opencode</b></summary>
+
+```sh
+opencode mcp add agentmemory -- agentmemory mcp
+```
+
+`opencode mcp list` should then show it as connected. Tested with opencode 1.19.
+
+- **Chats read from:** `~/.local/share/opencode/opencode.db`
+- **Remove:** delete the `agentmemory` entry from the file that the command names, in `~/.config/opencode`
+
+</details>
+
+<details>
+<summary><b>pi</b></summary>
+
+```sh
+pi mcp add agentmemory -- agentmemory mcp
+```
+
+`pi mcp list` should then show it as connected, with 18 tools.
+
+- **Chats read from:** `~/.pi/agent/sessions`
+- **Remove:** `pi mcp remove agentmemory`
+
+</details>
+
+<details>
+<summary><b>Another MCP client</b></summary>
+
+Any client that can start a local MCP server can use the memory. Many take this form:
+
+```json
+{
+  "mcpServers": {
+    "agentmemory": { "command": "agentmemory", "args": ["mcp"] }
+  }
+}
+```
+
+If the client can't find `agentmemory`, use the full path that the installer prints. Its own chats are not read.
+
+</details>
+
+**No reminders in your agent?** Add a line to its instructions, such as `AGENTS.md`: "Before asking me something I may have
+told you before, search agentmemory."
 
 ## Your first five minutes
 
@@ -164,7 +283,7 @@ rules found in your chats, unless you [hand that over](#learning-from-finished-c
 | Recall | `memory_search`, `memory_timeline`, `memory_zoom`, `memory_rerank`, `memory_about`, `memory_entity`, `memory_path`, `memory_learned` |
 | Control | `memory_private`, `memory_refresh`, `memory_stats`, `memory_config` |
 
-Rules and preferences reach every new session through the MCP handshake, so clients without hooks get them too.
+Rules and preferences are also sent when an agent connects over MCP, so clients without hooks can show them too.
 
 Chat messages are records and stay word for word. To fix one, teach a note with `corrects`: the old message then carries the
 correction wherever it appears.
@@ -393,7 +512,8 @@ passages a second. `agentmemory gpu` measures yours, and `agentmemory config gpu
 - Tested on Windows with an NVIDIA card only. If you try Linux, macOS, or an AMD or Intel card, please
   [open an issue](https://github.com/Kaakati/AgentMemory/issues) and say how it went.
 - It reads chats from Claude Code, Codex, pi, opencode and Antigravity, plus folders of Markdown and text notes
-  (`agentmemory config folders '["~/notes"]'`). The installer connects only Claude Code and Codex.
+  (`agentmemory config folders '["~/notes"]'`). The installer connects only Claude Code
+  and Codex; the others take [one command](#set-up-your-agent).
 - In a message longer than 32 passages (about 50,000 characters), the first 24 and last 8 are searchable. All of it is
   stored.
 - It does not sync between machines or index PDFs.

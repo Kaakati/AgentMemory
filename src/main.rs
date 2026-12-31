@@ -922,6 +922,15 @@ mod tests {
             (Some("learned"), Some(1)),
             "{note}"
         );
+        w.session.project = Some("h--APP".into());
+        let here = w.ok(
+            "memory_learn",
+            json!({"text": "Tusks are optional.", "project": "here"}),
+        );
+        assert_eq!(here["project"], "H--app", "one folder, whatever its capitals");
+        assert_eq!(w.ok("memory_learned", json!({"project": "here"}))["notes"], 2);
+        w.ok("memory_unlearn", json!({"ids": [here["id"]], "confirm": true}));
+        w.session.project = None;
         let id = note["id"].clone();
         assert_eq!(
             w.ok(
