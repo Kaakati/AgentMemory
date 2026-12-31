@@ -10,6 +10,19 @@ import { link } from "@/route"
 
 type Settings = { file: string; settings: { setting: string; saved: unknown; doc: string }[] }
 
+const STEPS = [
+  ["learnModel", "Model that reads chats"],
+  ["compareModel", "Model that compares notes"],
+  ["decideModel", "Model that decides about rules"],
+]
+
+const MODELS = [
+  ["haiku", "Haiku"],
+  ["sonnet", "Sonnet"],
+  ["opus", "Opus"],
+  ["fable", "Fable"],
+]
+
 export function System() {
   const { data: s, error, reload } = useGet<Status>("/status")
   const { data: config, reload: again } = useSettings()
@@ -76,16 +89,32 @@ export function System() {
           </Line>
         </Part>
 
-        <Part title="Reading finished chats" about="The agent a chat was held with reads it again for lessons, decisions and facts. This uses your plan with that agent.">
+        <Part title="Reading finished chats" about="The agent a chat was held with reads it again for lessons, decisions and facts. This uses your plan with that agent. The models below are for Claude chats; Codex uses its default model.">
           <Line name="Read chats">
             <Switch aria-label="Read chats" checked={s.distill.on} onCheckedChange={(on) => save("distill", on ? "on" : "off")} />
           </Line>
           <Line name="At most a day">
             <Limit value={s.distill.calls_a_day} save={(n) => save("distillDaily", n)} />
           </Line>
-          <Line name="Let the agent approve rules">
-            <Switch aria-label="Let the agent approve rules" checked={s.distill.approve_auto} onCheckedChange={(on) => save("approveRules", on ? "auto" : "ask")} />
+          <Line name="Let the agent decide about rules">
+            <Switch aria-label="Let the agent decide about rules" checked={s.distill.approve_auto} onCheckedChange={(on) => save("approveRules", on ? "auto" : "ask")} />
           </Line>
+          {STEPS.map(([setting, name]) => (
+            <Line key={setting} name={name}>
+              <Select value={s.distill.models[setting]} onValueChange={(v) => save(setting, v)}>
+                <SelectTrigger size="sm" aria-label={name} className="w-48">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {MODELS.map(([id, label]) => (
+                    <SelectItem key={id} value={id}>
+                      {label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Line>
+          ))}
           <Line name="Done today">{many(s.distill.calls_today, "reading")}</Line>
           <Line name="Still to read">{many(s.distill.chats_waiting, "chat")}</Line>
           {s.distill.last_error && (

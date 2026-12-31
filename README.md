@@ -384,11 +384,12 @@ flowchart LR
 - **You approve the rules it finds**, because rules steer every later session. `agentmemory pending` lists them; answer
   with `approve` or `reject`.
 - **Or let an agent decide.** `agentmemory decide` has the agent a chat was held with judge the waiting rules and say why;
-  `--yes` applies its answers. `agentmemory config approveRules auto` does that for every new rule.
-  - It is told to drop what was meant for one task or came from another agent, and to leave to you what contradicts a rule
-    or lets agents skip a check, gain access, spend money or delete something.
+  `--yes` applies its answers. `agentmemory config approveRules auto` does that for all of them, so
+  none wait for you.
+  - It is told to drop what was meant for one task or came from another agent. It keeps a rule that lets agents skip a
+    check, gain access, publish, spend money or delete something only if you plainly meant it as a standing rule.
   - Rules it keeps are marked "approved by an agent", and go when their chat is deleted.
-  - You can still approve a rule it dropped, with `agentmemory approve <id>`.
+  - `agentmemory pending` also shows the last five that were dropped. `agentmemory approve <id>` brings one back.
   - An agent that tries to turn this on is refused.
 - **Your words weigh more.** A decision or rule needs a quote from you. A lesson that rests on an agent's own report is
   labelled that way wherever it is shown.
@@ -397,8 +398,10 @@ flowchart LR
   0.71. On 104 real and 16 made-up pairs, Claude Sonnet found all 16 repeats and conflicts, with one false alarm. When two
   notes conflict, the later chat wins.
 - **The cost has a ceiling.** At most 40 readings a day, newest chats first, some with a short second question to compare
-  notes, or to judge rules if you allow it. Claude chats use Haiku, with Sonnet for those questions. Codex chats use Codex's default model.
-  `agentmemory config distillDaily 10` lowers the limit.
+  notes, or to judge rules if you allow it. `agentmemory config distillDaily 10` lowers the limit.
+- **You choose the models.** For Claude chats, Haiku reads, and Sonnet compares notes and judges rules. Change each one on
+  the System page of the web UI, or with `agentmemory config learnModel opus`, `compareModel` and `decideModel`: haiku,
+  sonnet, opus or fable. Stronger models use more of your plan. Codex chats use Codex's default model.
 
 `agentmemory distill --k 5` does five readings now and prints every entry, kept or refused. `agentmemory tidy` looks for
 repeats among all stored notes.

@@ -19,7 +19,7 @@ export function Review({ settled }: { settled: () => void }) {
         <Waiting rows={4} />
       ) : !data.length ? (
         <Empty title="Nothing is waiting">
-          <p>When a finished chat holds something that sounds like a standing rule, it appears here for you to judge. If you let the agent approve rules, under System, only the ones it is unsure about come here.</p>
+          <p>When a finished chat holds something that sounds like a standing rule, it appears here for you to judge. If you let the agent decide, under System, it settles them for you the next time it reads chats.</p>
         </Empty>
       ) : (
         <ul className="divide-y">

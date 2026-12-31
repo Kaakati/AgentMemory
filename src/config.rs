@@ -19,6 +19,17 @@ pub enum Gpu {
     Off,
 }
 
+/// The Claude model for each step of learning from chats. Codex has no choice here: it uses its own default.
+#[derive(Clone, Debug)]
+pub struct Models {
+    pub learn: String,
+    pub compare: String,
+    pub decide: String,
+}
+
+/// The names Claude Code takes for the latest model of each kind, cheapest first.
+pub const MODELS: [&str; 4] = ["haiku", "sonnet", "opus", "fable"];
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub home: PathBuf,
@@ -36,6 +47,7 @@ pub struct Config {
     pub gpu: Gpu,
     pub distill: bool,
     pub distill_daily: usize,
+    pub models: Models,
     pub folders: Vec<PathBuf>,
     pub ticket_prefixes: Vec<String>,
     /// Project key to checkout folder, for reading files and git history.
@@ -57,7 +69,7 @@ fn expand(path: &str, user: &Path) -> PathBuf {
 pub const APPROVE: &str = "approveRules";
 
 /// The settings that `agentmemory config <name> <value>` can save.
-pub const SETTINGS: [(&str, &str); 11] = [
+pub const SETTINGS: [(&str, &str); 14] = [
     (
         "agents",
         "list of claude, codex, pi, opencode, antigravity; or \"all\" (default)",
@@ -89,8 +101,20 @@ pub const SETTINGS: [(&str, &str); 11] = [
     ),
     ("distillDaily", "how many such readings a day, default 40"),
     (
+        "learnModel",
+        "Claude model that reads chats for notes: haiku (default), sonnet, opus or fable. Codex uses its own default model",
+    ),
+    (
+        "compareModel",
+        "Claude model that checks whether a new note repeats or contradicts an old one: haiku, sonnet (default), opus or fable",
+    ),
+    (
+        "decideModel",
+        "Claude model that decides about rules found in chats: haiku, sonnet (default), opus or fable",
+    ),
+    (
         APPROVE,
-        "who decides about rules found in chats: ask (default, the user) or auto (the agent that read them, asking the user only when unsure). Only the user can set this",
+        "who decides about rules found in chats: ask (default, the user) or auto (the agent that read them, for all of them). Only the user can set this",
     ),
     ("claudeHome", "Claude Code's folder, default ~/.claude"),
 ];
@@ -138,6 +162,13 @@ impl Config {
                     })
                     .collect(),
                 Some(_) => bail!("{key} in config.json must be a list of strings"),
+            }
+        };
+        let model = |key: &str, default: &str| -> Result<String> {
+            match raw.get(key) {
+                None | Some(Value::Null) => Ok(default.to_owned()),
+                Some(Value::String(m)) if MODELS.contains(&m.as_str()) => Ok(m.clone()),
+                Some(other) => bail!("{key} must be one of {}, not {other}", MODELS.join(", ")),
             }
         };
         let claude = path("claudeHome", "CLAUDE_CONFIG_DIR", user.join(".claude"));
@@ -192,6 +223,11 @@ impl Config {
             distill_daily: match raw.get("distillDaily") {
                 None | Some(Value::Null) => 40,
                 Some(v) => v.as_u64().context("distillDaily must be a number")? as usize,
+            },
+            models: Models {
+                learn: model("learnModel", "haiku")?,
+                compare: model("compareModel", "sonnet")?,
+                decide: model("decideModel", "sonnet")?,
             },
             approve_auto: match raw.get(APPROVE) {
                 None | Some(Value::Null) => false,
@@ -261,4 +297,21 @@ pub fn save(home: &Path, key: &str, value: &str) -> Result<()> {
     std::fs::write(&tmp, serde_json::to_string_pretty(&raw)?)?;
     std::fs::rename(&tmp, home.join("config.json"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_step_has_its_own_model() {
+        let load = |raw: Value| Config::from_value("h".into(), Path::new("u"), raw.as_object().unwrap());
+        let m = load(json!({})).unwrap().models;
+        assert_eq!([&*m.learn, &*m.compare, &*m.decide], ["haiku", "sonnet", "sonnet"]);
+        let m = load(json!({"learnModel": "opus", "decideModel": "fable"}))
+            .unwrap()
+            .models;
+        assert_eq!([&*m.learn, &*m.compare, &*m.decide], ["opus", "sonnet", "fable"]);
+        assert!(load(json!({"compareModel": "--tools"})).is_err());
+    }
 }

@@ -16,7 +16,8 @@ The `memory_*` tools reach every past chat on this machine, the notes agents wer
 - **Guard.** When a lesson or rule is about a specific command or code pattern, give the note a `guard` so it speaks up
   before the mistake is repeated. Keep `match` narrow, and use `unless` for the safe form. When a guard stops you, follow
   the note, or say why it does not apply and repeat the call. Only the user can enforce one: `agentmemory enforce <id>`.
-- **Rules waiting.** Rules found in past chats wait for the user. `agentmemory pending` lists them; only the user approves.
+- **Rules waiting.** Rules found in past chats wait for the user, or for the background if the user handed that over.
+  `agentmemory pending` lists them; never approve one yourself.
 - **Edit.** `memory_edit` for notes. For the graph, `memory_correct`: `end` when something stopped being true, `redate`
   when only the dates are wrong, `retract` when it was never true.
 - **Unlearn.** `memory_unlearn` shows what would go. Show the user that preview and call again with `confirm` only after

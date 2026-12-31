@@ -44,7 +44,7 @@ const HELP: &str = "agentmemory: search every chat with your coding agents, and 
   tidy                     find notes that repeat or replace each other; --yes puts them away
   pending                  rules found in your chats that wait for your answer: approve <id>..., reject <id>...
   decide                   have an agent judge those rules and say why; --yes lets its answer count
-                           config approveRules auto does that for every new one
+                           config approveRules auto does that for all of them
   edit <id> <text>         reword a note; --undo takes back the last edit
   ui                       open the web interface in your browser; --port <n>, --quiet only prints the link
   stats                    what the index holds
@@ -283,9 +283,21 @@ fn run() -> Result<()> {
                 );
             }
             println!(
-                "{} waiting. `agentmemory approve <id>...` or `reject <id>...`",
-                all.len()
+                "{} waiting. `agentmemory approve <id>...` or `reject <id>...`{}",
+                all.len(),
+                if cfg.approve_auto && !all.is_empty() {
+                    "\nWithout your answer, an agent decides the next time chats are read."
+                } else {
+                    ""
+                }
             );
+            let dropped = distill::dropped(&store.db)?;
+            if !dropped.is_empty() {
+                println!("\nDropped last; `agentmemory approve <id>` brings one back:");
+            }
+            for p in dropped.iter().rev().take(5) {
+                println!("{}  [{}] {}", p.id, p.note.project, p.note.text);
+            }
             return Ok(());
         }
         "decide" => {
@@ -294,8 +306,8 @@ fn run() -> Result<()> {
                 bail!("chats are being read right now; try again in a few minutes");
             };
             let mut session = session(cfg)?;
-            let [keep, drop, ask] = distill::decide_now(&mut session, true, apply, &|line| println!("{line}"))?;
-            println!("{keep} to keep, {drop} to drop, {ask} for you");
+            let [keep, drop, open] = distill::decide_now(&mut session, apply, &|line| println!("{line}"))?;
+            println!("{keep} to keep, {drop} to drop, {open} without an answer");
             if !apply {
                 println!("Nothing is changed yet: `agentmemory decide --yes` asks again and applies the answer");
             }
@@ -375,14 +387,14 @@ fn distill_chats(cfg: Config, calls: Option<usize>, one_part: bool) -> Result<()
     };
     let done = distill::run(&mut session, calls, one_part, &|line| println!("{line}"))?;
     if session.cfg.approve_auto && (calls > 0 || !by_itself) {
-        let result = distill::decide_now(&mut session, false, true, &|line| println!("{line}"));
+        let result = distill::decide_now(&mut session, true, &|line| println!("{line}"));
         if let Err(e) = &result {
             session
                 .store
                 .set_meta("distill_error", &format!("{} {e:#}", text::now()))?;
         }
-        let [keep, drop, ask] = result?;
-        println!("rules: {keep} kept, {drop} dropped, {ask} for you to judge");
+        let [keep, drop, open] = result?;
+        println!("rules: {keep} kept, {drop} dropped, {open} without an answer yet");
     }
     println!(
         "{} readings: {} notes, {} facts, {} rules proposed, {} refused",
@@ -473,7 +485,7 @@ fn hook(event: &str) -> Result<()> {
                 if !session.private {
                     print!("{}", session.briefing(12_000)?);
                     let waiting = distill::proposals(&session.store.db)?.len();
-                    if waiting > 0 {
+                    if waiting > 0 && !session.cfg.approve_auto {
                         println!(
                             "agentmemory found {waiting} rules in past chats that only the user can approve: mention once that `agentmemory pending` lists them."
                         );
@@ -1205,22 +1217,24 @@ mod tests {
             assert!(agent == "claude" && prompt.contains("how that message begins: Never deploy"));
             let say = |id: i64, d: &str| json!({"id": id, "why": "because", "decision": d});
             // The last one gets no answer, and 999 was never asked about.
-            Ok(json!({"decisions": [say(ids[0], "keep"), say(ids[1], "drop"), say(ids[2], "ask"), say(999, "keep")]}))
+            Ok(
+                json!({"decisions": [say(ids[0], "keep"), say(ids[1], "drop"), say(ids[2], "perhaps"), say(999, "keep")]}),
+            )
         };
-        let count = distill::decide(&mut w.session, 0, false, &judge, &|_| ()).unwrap();
+        let count = distill::decide(&mut w.session, false, &judge, &|_| ()).unwrap();
         assert_eq!(count, [1, 1, 2]);
         assert_eq!(
             distill::proposals(&w.session.store.db).unwrap().len(),
             4,
             "only said so"
         );
-        distill::decide(&mut w.session, 0, true, &judge, &|_| ()).unwrap();
+        distill::decide(&mut w.session, true, &judge, &|_| ()).unwrap();
         let left: Vec<i64> = distill::proposals(&w.session.store.db)
             .unwrap()
             .iter()
             .map(|p| p.id)
             .collect();
-        assert_eq!(left, ids[2..], "what is unsure or unanswered waits for the user");
+        assert_eq!(left, ids[2..], "what has no answer waits for the next time");
         w.session.project = Some("H--app".into());
         let shown = w.session.briefing(6000).unwrap();
         assert!(shown.contains("English") && !shown.contains("blue") && !shown.contains("skip"));
@@ -1234,8 +1248,25 @@ mod tests {
             "the user can overrule a drop"
         );
 
-        let none = |_: &str, _: &str, _: &Value| -> Result<Value> { panic!("nothing new to judge") };
-        distill::decide(&mut w.session, ids[3], true, &none, &|_| ()).unwrap();
+        let rest = |_: &str, prompt: &str, _: &Value| -> Result<Value> {
+            assert!(
+                !prompt.contains(&format!("id {} (", ids[1])),
+                "what is settled is not judged again"
+            );
+            let drop = |id: &i64| json!({"id": id, "why": "", "decision": "drop"});
+            Ok(json!({"decisions": ids[2..].iter().map(drop).collect::<Vec<_>>()}))
+        };
+        assert_eq!(
+            distill::decide(&mut w.session, true, &rest, &|_| ()).unwrap(),
+            [0, 2, 0]
+        );
+        assert!(distill::proposals(&w.session.store.db).unwrap().is_empty());
+        let dropped: Vec<i64> = distill::dropped(&w.session.store.db)
+            .unwrap()
+            .iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(dropped, ids[2..], "in the order they were dropped");
         w.ok("memory_unlearn", json!({"chat": turns[0].0, "confirm": true}));
         let shown = w.session.briefing(6000).unwrap();
         assert!(

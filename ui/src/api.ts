@@ -39,7 +39,7 @@ export type Status = {
   passages: number
   passages_waiting_for_embedding: number
   graph: { facts: number; named_things: number; files_tickets_prs: number; mentions: number }
-  distill: { on: boolean; approve_auto: boolean; calls_today: number; calls_a_day: number; chats_waiting: number; rules_waiting_for_the_user: number; last_error: string | null }
+  distill: { on: boolean; approve_auto: boolean; models: Record<string, string>; calls_today: number; calls_a_day: number; chats_waiting: number; rules_waiting_for_the_user: number; last_error: string | null }
   last_sweep: string | null
   database: { path: string; megabytes: number }
 }
