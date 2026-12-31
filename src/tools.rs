@@ -26,6 +26,9 @@ const BEST_REPLIES: usize = 6;
 const BEST_REPLY_WIDTH: usize = 3000;
 /// How many extra angles one search takes.
 const ANGLES: usize = 7;
+/// How many notes a list shows at once, and how much of each.
+const NOTES: usize = 40;
+const NOTE_CHARS: usize = 200;
 /// Cosine from which two learned notes are likely about the same thing.
 const SIMILAR: f32 = 0.6;
 
@@ -744,9 +747,13 @@ impl Session {
         let (mut notes, mut used) = (Vec::new(), 0);
         let skip = a["skip"].as_u64().unwrap_or(0) as usize;
         for id in all.iter().skip(skip) {
-            let note = learned::show(&self.store, *id, self.vis())?;
+            let mut note = learned::show(&self.store, *id, self.vis())?;
+            if a["full"] != true {
+                let text = excerpt(note["text"].as_str().unwrap_or_default(), None, NOTE_CHARS);
+                note = json!({"id": id, "kind": note["kind"], "project": note["project"], "text": text});
+            }
             used += note.to_string().len();
-            if used > REPLY_CHARS && !notes.is_empty() {
+            if (used > REPLY_CHARS || notes.len() == NOTES) && !notes.is_empty() {
                 break;
             }
             notes.push(note);
@@ -1227,7 +1234,7 @@ pub fn definitions() -> Vec<Value> {
             "memory_learned",
             true,
             "List what was taught with memory_learn, newest first, with ids and earlier wordings. Use it when the user asks what you know or remember about how they work, or to tidy up notes.",
-            json!({"project": s("everywhere, here, or a project; each also lists the notes for everywhere."), "kind": one_of(&learned::KINDS, "Only this kind."), "skip": n("Notes to skip, for the next page.")}),
+            json!({"project": s("everywhere, here, or a project; each also lists the notes for everywhere."), "kind": one_of(&learned::KINDS, "Only this kind."), "full": flag("Whole notes, with where they come from, their guard and earlier wordings. Default: how each begins."), "skip": n("Notes to skip, for the next page.")}),
             &[],
         ),
         tool(

@@ -5,7 +5,7 @@ use crate::encoder::DIM;
 use crate::graph;
 use crate::guard;
 use crate::learned;
-use crate::readers::{Marker, Parsed, Source};
+use crate::readers::{IMPORTED_TOOL, Marker, Parsed, Row, Source};
 use crate::text::{self, passages};
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value as Sql};
@@ -168,6 +168,7 @@ fn doc(r: &rusqlite::Row) -> rusqlite::Result<Doc> {
 pub struct Written {
     pub added: usize,
     pub replaced: usize,
+    pub discarded: usize,
 }
 
 impl Store {
@@ -230,8 +231,24 @@ impl Store {
                 "INSERT INTO docs(hash, source, agent, project, session, role, ts, path, kind, tool, text)
                  VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(hash) DO NOTHING",
             )?;
+            // Reading a chat again can correct who said a message, and when.
+            let mut correct = tx.prepare_cached(
+                "UPDATE docs SET role = ?3, ts = ?4 WHERE hash = ?1 AND session = ?2 AND (role IS NOT ?3 OR ts IS NOT ?4) RETURNING id",
+            )?;
             let mut root = tx.prepare_cached("INSERT INTO roots VALUES (?, ?) ON CONFLICT DO NOTHING")?;
-            for r in &parsed.rows {
+            let copy_of = match &source.copy_of {
+                Some(original) if is_known(&tx, original)? => Some(original.as_str()),
+                _ => None,
+            };
+            let mut unwanted = parsed.discarded.clone();
+            if source.copy_of.is_some() {
+                unwanted.extend(copied(&tx, &parsed.rows, copy_of)?);
+            }
+            done.discarded = discard(&tx, &unwanted, copy_of)?;
+            if done.discarded > 0 {
+                graph::drop_unproven(&tx)?;
+            }
+            for r in parsed.rows.iter().filter(|r| !r.imported || copy_of.is_none()) {
                 if barred.query_row(params![r.hash, r.session], |q| q.get(0))? {
                     continue;
                 }
@@ -239,6 +256,17 @@ impl Store {
                     r.hash, r.source, r.agent, r.project, r.session, r.role, r.ts, path, r.kind, r.tool, r.text
                 ])?;
                 if new == 0 {
+                    // Other agents' messages have an id of their own, and nothing about them is guessed.
+                    if r.agent == "codex"
+                        && let Some(id) = correct
+                            .query_row(params![r.hash, r.session, r.role, r.ts], |q| q.get::<_, i64>(0))
+                            .optional()?
+                    {
+                        sessions.extend(r.session.clone());
+                        if r.role != Some("user") {
+                            tx.execute("UPDATE distilled SET by_user = 0 WHERE turn = ?", [id])?;
+                        }
+                    }
                     continue;
                 }
                 let id = tx.last_insert_rowid();
@@ -283,6 +311,12 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(done)
+    }
+
+    /// Clears what deleted messages left in the keyword index.
+    pub fn tidy_index(&self) -> Result<()> {
+        self.db.execute("INSERT INTO fts(fts) VALUES('optimize')", [])?;
+        Ok(())
     }
 
     /// Drops notes whose file is gone. A folder that cannot be seen right now keeps its notes.
@@ -674,6 +708,89 @@ impl Store {
         self.db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         Ok(gone)
     }
+}
+
+/// Whether a chat was read before, or is there to be read.
+fn is_known(db: &Connection, path: &str) -> Result<bool> {
+    let read = db.query_row("SELECT EXISTS(SELECT 1 FROM files WHERE path = ?)", [path], |r| {
+        r.get(0)
+    })?;
+    Ok(read || Path::new(path).is_file())
+}
+
+/// Where other tables name the message they rest on.
+const RESTS_ON: [(&str, &str); 5] = [
+    ("evidence", "doc"),
+    ("distilled", "turn"),
+    ("proposals", "turn"),
+    ("corrections", "doc"),
+    ("guards", "evidence"),
+];
+
+/// The stored messages that an imported chat can do without: tool output, and with the `original` at hand also what
+/// both hold. Importing a chat again can replace its file, so this looks at more than the file now shows.
+fn copied(db: &Connection, rows: &[Row], original: Option<&str>) -> Result<HashSet<String>> {
+    let Some(session) = rows.iter().find_map(|r| r.session.as_ref()) else {
+        return Ok(HashSet::new());
+    };
+    let mut stmt = db.prepare_cached(
+        "SELECT hash FROM docs WHERE session = ?1 AND (substr(text, 1, length(?3)) = ?3 OR text IN (SELECT text FROM docs WHERE path = ?2))",
+    )?;
+    let mut found: HashSet<String> = stmt
+        .query_map(params![session, original, IMPORTED_TOOL], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for r in rows {
+        if !r.imported {
+            found.remove(&r.hash);
+        } else if original.is_some() {
+            found.insert(r.hash.clone());
+        }
+    }
+    Ok(found)
+}
+
+/// Deletes messages that should not have been stored. What rests on a copy moves to the same message in the `original`.
+fn discard<'a>(db: &Connection, hashes: impl IntoIterator<Item = &'a String>, original: Option<&str>) -> Result<usize> {
+    let mut find = db.prepare_cached("SELECT id FROM docs WHERE hash = ?")?;
+    let mut ids = Vec::new();
+    for hash in hashes {
+        ids.extend(find.query_row([hash], |r| r.get::<_, i64>(0)).optional()?);
+    }
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let mut twin = db.prepare_cached(
+        "SELECT o.id, o.text FROM docs c JOIN docs o ON o.path = ?2 WHERE c.id = ?1
+            AND (o.text = c.text OR o.text = trim(replace(c.text, '[external unsupported block: image]', ''), char(10) || ' ')) LIMIT 1",
+    )?;
+    let used = RESTS_ON.map(|(table, column)| format!("EXISTS(SELECT 1 FROM {table} WHERE {column} = ?1)"));
+    let mut used = db.prepare_cached(&format!("SELECT {}", used.join(" OR ")))?;
+    // Wiping every word from the keyword index takes 16 times as long, and would lock out other sessions for minutes.
+    // That is for text somebody wants gone. This text is only in the way.
+    db.execute("INSERT INTO fts(fts, rank) VALUES('secure-delete', 0)", [])?;
+    for &id in &ids {
+        if let Some(original) = original
+            && used.query_row([id], |r| r.get(0))?
+            && let Some((twin, text)) = twin
+                .query_row(params![id, original], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })
+                .optional()?
+        {
+            for (table, column) in RESTS_ON {
+                db.execute(
+                    &format!("UPDATE OR IGNORE {table} SET {column} = ?2 WHERE {column} = ?1"),
+                    [id, twin],
+                )?;
+            }
+            if text::by_an_agent(&text) {
+                db.execute("UPDATE distilled SET by_user = 0 WHERE turn = ?", [twin])?;
+            }
+        }
+        db.execute("DELETE FROM docs WHERE id = ?", [id])?;
+    }
+    db.execute("INSERT INTO fts(fts, rank) VALUES('secure-delete', 1)", [])?;
+    Ok(ids.len())
 }
 
 const PRIVATE_PROJECT: &str = "EXISTS(SELECT 1 FROM rules r WHERE r.kind = 'private_project'

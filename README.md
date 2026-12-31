@@ -195,6 +195,8 @@ What to know:
 
 - **Secrets you typed into a chat** are stored as you typed them.
 - **Tool output** is not stored unless you set `tools` to `apps` or `all`. Secrets in known formats are blanked in it.
+- **Chats that Codex imported from Claude Code** are kept once. If the original is gone, the copy stays, without its tool output.
+- **Messages between agents** are not credited to you, even when an app types them into the chat for you.
 - **The web page** listens on `127.0.0.1` only, needs a random key that is new for every run, refuses requests caused by
   other websites, and loads nothing from the internet.
 - **The database is a normal file.** Any program running under your account can read it.

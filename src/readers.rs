@@ -1,7 +1,7 @@
 //! One reader per agent: each turns a session file into the same [`Row`] shape.
 
 use crate::config::Config;
-use crate::text::{is_injected, iso, project_key, redact, sha};
+use crate::text::{by_an_agent, is_injected, iso, project_key, redact, sha};
 use anyhow::{Context, Result};
 use regex::Regex;
 use rusqlite::{Connection, OpenFlags};
@@ -28,6 +28,8 @@ pub struct Row {
     /// `conversation` is searchable; `injected`, `refusal` are archived; `tool` has its own lane.
     pub kind: &'static str,
     pub tool: Option<String>,
+    /// Another agent's words, which this agent copied into a chat of its own.
+    pub imported: bool,
 }
 
 /// A `memory_private` call found in a chat: which messages it covers is worked out at indexing.
@@ -42,6 +44,8 @@ pub struct Marker {
 pub struct Parsed {
     pub rows: Vec<Row>,
     pub markers: Vec<Marker>,
+    /// Hashes of messages that are not worth keeping. An earlier version may have stored them.
+    pub discarded: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -60,6 +64,8 @@ pub struct Source {
     pub reader: Reader,
     pub path: PathBuf,
     pub mark: String,
+    /// The key of the chat that this one was imported from, if that chat is read too.
+    pub copy_of: Option<String>,
 }
 
 impl Source {
@@ -86,7 +92,7 @@ const SKIPPED_FOLDERS: [&str; 5] = [
     ".user_uploaded",
 ];
 /// Bump when a reader's output changes, so unchanged files are read again.
-const READER_VERSION: u32 = 1;
+const READER_VERSION: u32 = 2;
 
 fn walk(dir: &Path, skip_hidden: bool, visit: &mut dyn FnMut(PathBuf)) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -107,9 +113,30 @@ fn walk(dir: &Path, skip_hidden: bool, visit: &mut dyn FnMut(PathBuf)) {
     }
 }
 
+/// The chats that Codex copied from Claude Code: Codex's id for the copy, and the key of the original.
+fn codex_imports(cfg: &Config) -> HashMap<String, String> {
+    let list = std::fs::read(cfg.codex_home.join("external_agent_session_imports.json")).unwrap_or_default();
+    let list: Value = serde_json::from_slice(&list).unwrap_or_default();
+    list["records"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let original = r["source_path"].as_str()?;
+            let original = original.strip_prefix(r"\\?\").unwrap_or(original);
+            Some((string(&r["imported_thread_id"])?, slashed(Path::new(original))))
+        })
+        .collect()
+}
+
 /// Every file to read, newest first, so the most useful chats are searchable soonest.
 pub fn sources(cfg: &Config) -> Vec<Source> {
     let mut found: Vec<(std::time::SystemTime, Source)> = Vec::new();
+    let imports = if cfg.reads("claude") && cfg.reads("codex") {
+        codex_imports(cfg)
+    } else {
+        HashMap::new()
+    };
     let mut add = |reader: Reader, path: PathBuf| {
         let Ok(meta) = std::fs::metadata(&path) else {
             return;
@@ -125,7 +152,22 @@ pub fn sources(cfg: &Config) -> Vec<Source> {
             let wal = std::fs::metadata(format!("{}-wal", path.display()));
             mark += &format!(":{:?}", wal.and_then(|m| m.modified()).ok().map(iso));
         }
-        found.push((modified, Source { reader, path, mark }));
+        let copy_of = (reader == Reader::Codex)
+            .then(|| imports.get(thread_id(&path)?).cloned())
+            .flatten();
+        if let Some(original) = &copy_of {
+            // Codex can add a chat to its list after writing it, so that has to count as a change.
+            mark += &format!(":{original}");
+        }
+        found.push((
+            modified,
+            Source {
+                reader,
+                path,
+                mark,
+                copy_of,
+            },
+        ));
     };
     let ext = |p: &Path| {
         p.extension()
@@ -272,6 +314,7 @@ impl Place {
             hash,
             kind,
             tool: None,
+            imported: false,
         }
     }
 
@@ -384,6 +427,15 @@ fn claude(path: &Path, cfg: &Config) -> Result<Parsed> {
     Ok(out)
 }
 
+/// How Codex begins a tool call or its output when it copies them from another agent's chat.
+pub const IMPORTED_TOOL: &str = "[external_agent_tool_";
+
+/// The chat's id, which ends a rollout's file name.
+fn thread_id(path: &Path) -> Option<&str> {
+    let name = path.file_name()?.to_str()?.split('.').next()?;
+    name.get(name.len().checked_sub(36)?..)
+}
+
 fn codex(path: &Path, cfg: &Config) -> Result<Parsed> {
     let file = File::open(path)?;
     let input: Box<dyn Read> = if path.extension().is_some_and(|e| e == "zst") {
@@ -394,11 +446,15 @@ fn codex(path: &Path, cfg: &Config) -> Result<Parsed> {
     let mut place: Option<Place> = None;
     let mut scripted = false;
     let mut chain = String::new();
+    // When the turns now being read were said, if they were imported.
+    let mut imported: Option<String> = None;
     let mut out = Parsed::default();
     let mut calls: HashMap<String, (String, String)> = HashMap::new();
     let wanted = |l: &[u8]| {
         let head = &l[..l.len().min(400)];
-        contains(head, "session_meta") || contains(head, "response_item")
+        ["session_meta", "response_item", "task_started"]
+            .iter()
+            .any(|w| contains(head, w))
     };
     json_lines(input, wanted, |ev| {
         let p = &ev["payload"];
@@ -419,6 +475,22 @@ fn codex(path: &Path, cfg: &Config) -> Result<Parsed> {
         let Some(place) = &place else { return };
         let ts = string(&ev["timestamp"]);
         match p["type"].as_str() {
+            Some("task_started") => {
+                let turn = p["turn_id"].as_str().unwrap_or_default();
+                // An import can break off a turn and go on under a name like `rollout-2377`.
+                if turn.starts_with("rollout-") {
+                    return;
+                }
+                let copied = turn.starts_with("external-import-");
+                // The lines of an imported turn carry the time of the import.
+                imported = copied.then(|| {
+                    p["started_at"]
+                        .as_u64()
+                        .map(|s| iso(std::time::UNIX_EPOCH + std::time::Duration::from_secs(s)))
+                        .or(ts)
+                        .unwrap_or_default()
+                });
+            }
             Some("function_call" | "custom_tool_call") => {
                 let name = match (p["namespace"].as_str(), p["name"].as_str().unwrap_or_default()) {
                     (Some(ns), name) if ns.starts_with("mcp__") => {
@@ -461,17 +533,23 @@ fn codex(path: &Path, cfg: &Config) -> Result<Parsed> {
                 if text.is_empty() {
                     return;
                 }
+                // Imports spell out every tool call and its output as a message.
+                if imported.is_some() && text.starts_with(IMPORTED_TOOL) {
+                    out.discarded.push(chain.clone());
+                    return;
+                }
                 let kinds = &p["internal_chat_message_metadata_passthrough"]["content_item_kinds"];
                 let harness = role == "user"
                     && kinds.as_array().is_some_and(|k| {
                         !k.is_empty() && k.iter().all(|k| !k.as_str().unwrap_or_default().starts_with("user."))
                     });
-                let shown = if scripted && role == "user" {
+                let shown = if role == "user" && (scripted || by_an_agent(&text)) {
                     "agent-prompt"
                 } else {
                     role
                 };
-                let mut row = place.turn(shown, ts, text, chain.clone());
+                let mut row = place.turn(shown, imported.clone().or(ts), text, chain.clone());
+                row.imported = imported.is_some();
                 if harness {
                     row.kind = "injected";
                 }
@@ -738,6 +816,7 @@ fn note(path: &Path, project: &str, agent: &'static str) -> Result<Parsed> {
     Ok(Parsed {
         rows: vec![row],
         markers: vec![],
+        discarded: vec![],
     })
 }
 

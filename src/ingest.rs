@@ -58,6 +58,7 @@ pub fn sweep(
 ) -> Result<Swept> {
     let start = Instant::now();
     let mut out = Swept::default();
+    let mut discarded = 0;
     let all = readers::sources(cfg);
     let known = store.file_marks()?;
     let seen = all.iter().filter(|s| s.mirrors()).map(Source::key).collect();
@@ -88,7 +89,9 @@ pub fn sweep(
         for (source, parsed) in rx {
             match parsed {
                 Ok(parsed) => {
-                    out.added += store.write_file(&source, parsed, &matcher)?.added;
+                    let done = store.write_file(&source, parsed, &matcher)?;
+                    out.added += done.added;
+                    discarded += done.discarded;
                     out.files += 1;
                 }
                 // Its mark is not saved, so the next sweep tries again.
@@ -106,6 +109,9 @@ pub fn sweep(
         }
         Ok(())
     })?;
+    if discarded > 0 {
+        store.tidy_index()?;
+    }
     store.drop_missing_notes(&seen)?;
     embed_waiting(store, encoder, budget.map(|b| start + b), &mut out)?;
     out.waiting = store.waiting()?;

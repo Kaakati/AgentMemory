@@ -133,6 +133,23 @@ pub fn is_injected(text: &str) -> bool {
     INJECTED.iter().any(|m| text.starts_with(m))
 }
 
+/// Whether a message typed into a chat came from another agent. Apps that run a team of agents pass on what they tell
+/// each other as if the user had typed it, under a heading such as `[Message from Principal Engineer]`.
+pub fn by_an_agent(text: &str) -> bool {
+    static HEADING: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"^\[(?:(?:Message|Escalation|(?:Task|Request|Goal) #\d+) from |(?:Report|Unclaimed|Reminder|App restarted|Updates since your last turn)\]|\d+ messages arrived while you were working|Goal check-in |Request #\d+ was passed up by |[^\]\n]{1,80}'s answers to your request #\d+\])",
+        )
+        .expect("valid pattern")
+    });
+    // The owner's words can be passed on the same way, alone or among others.
+    let owner = |line: &str| line.starts_with('[') && line.to_lowercase().contains("the owner]");
+    if text.starts_with("<project_claude_message ") {
+        return true;
+    }
+    HEADING.is_match(text) && !text.starts_with("[Owner's ") && !text.lines().any(owner)
+}
+
 static SECRETS: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
     [
         ("anthropic-key", r"\bsk-ant-(?:api03|admin01)-[a-zA-Z0-9_\-]{93}AA"),
@@ -291,6 +308,28 @@ mod tests {
         );
         let names: Vec<_> = ids.iter().map(|i| (i.kind, i.name.as_str())).collect();
         assert_eq!(names, [("ticket", "SHA-41"), ("pr", "#164"), ("file", "src/main.rs")]);
+    }
+
+    #[test]
+    fn agents_messages_are_told_from_the_users() {
+        for text in [
+            "[Message from Principal QA Engineer] Heads-up",
+            "[Task #2806 from QA] Gate",
+            "[Report] Task #7 done",
+            "[2 messages arrived while you were working. Read them all]\n\n[Message from QA] Hi",
+            "[Chief Executive Officer's answers to your request #254]\n1. Yes",
+        ] {
+            assert!(by_an_agent(text), "{text}");
+        }
+        for text in [
+            "[Image #3] fix this",
+            "Message from QA",
+            "[Request interrupted by user]",
+            "[Owner's answers to your request #217]\nFull overhaul",
+            "[6 messages arrived while you were working.]\n\n[From the owner] start now",
+        ] {
+            assert!(!by_an_agent(text), "{text}");
+        }
     }
 
     #[test]

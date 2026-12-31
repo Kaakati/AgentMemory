@@ -1258,11 +1258,13 @@ mod tests {
                 hash: format!("h{}", self.n),
                 kind: "conversation",
                 tool: None,
+                imported: false,
             };
             let source = Source {
                 reader: Reader::Claude,
                 path: format!("/{session}.jsonl").into(),
                 mark: self.n.to_string(),
+                copy_of: None,
             };
             let matcher = Matcher::load(&self.store.db, &[]).unwrap();
             self.store
@@ -1271,6 +1273,7 @@ mod tests {
                     Parsed {
                         rows: vec![row],
                         markers: vec![],
+                        discarded: vec![],
                     },
                     &matcher,
                 )
@@ -1464,6 +1467,7 @@ mod tests {
             reader: Reader::Claude,
             path: "/s1.jsonl".into(),
             mark: "x".into(),
+            copy_of: None,
         };
         let marker = Marker {
             session: "s1".into(),
@@ -1476,6 +1480,7 @@ mod tests {
                 Parsed {
                     rows: vec![],
                     markers: vec![marker],
+                    discarded: vec![],
                 },
                 &Matcher::default(),
             )

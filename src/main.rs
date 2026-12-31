@@ -39,7 +39,7 @@ const HELP: &str = "agentmemory: search every chat with your coding agents, and 
                            --match <regex> also stops a command that fits it, once a session;
                            --unless <regex>, --on edit, --files <regex>, --level inform|warn
   enforce <id>             make such a note stop agents every time; --off undoes it
-  learned                  list the notes
+  learned                  list the notes; --full shows whole notes and where they come from
   distill                  read finished chats for lessons and facts now; --k <n> readings, --part for one per chat
   tidy                     find notes that repeat or replace each other; --yes puts them away
   pending                  rules found in your chats that wait for your answer: approve <id>..., reject <id>...
@@ -74,7 +74,9 @@ struct Args {
     options: Map<String, Value>,
 }
 
-const FLAGS: [&str; 8] = ["quiet", "part", "distill", "undo", "detach", "yes", "off", "private"];
+const FLAGS: [&str; 9] = [
+    "full", "quiet", "part", "distill", "undo", "detach", "yes", "off", "private",
+];
 const OPTIONS: [&str; 18] = [
     "port", "kind", "project", "agent", "source", "since", "until", "sort", "k", "chat", "at", "seconds", "lines",
     "on", "match", "unless", "files", "level",
@@ -647,6 +649,118 @@ mod tests {
         }
     }
 
+    /// Codex copies Claude Code's chats, and an app can put agents' messages where the user's belong.
+    #[test]
+    fn copied_chats_and_agents_messages() {
+        const ID: &str = "01a2c556-2c94-7753-b870-ae05f771e2a1";
+        let mut w = World::new("copies");
+        w.session.cfg.agents = None;
+        let codex = w.session.cfg.codex_home.clone();
+        std::fs::create_dir_all(codex.join("sessions")).unwrap();
+        let line = |kind: &str, payload: Value| json!({"type": kind, "timestamp": "2026-03-01T10:00:00.000Z", "payload": payload});
+        let say = |role: &str, text: &str| {
+            line(
+                "response_item",
+                json!({"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]}),
+            )
+        };
+        let start = |turn: &str| {
+            line(
+                "event_msg",
+                json!({"type": "task_started", "turn_id": turn, "started_at": 1768039200}),
+            )
+        };
+        let lines = [
+            line("session_meta", json!({"id": ID, "cwd": "/app"})),
+            start("external-import-turn-1"),
+            say("user", "Ahmed owns the Ledger service"),
+            say(
+                "assistant",
+                "[external_agent_tool_call: Bash]\ncommand: ls ledger\n[/external_agent_tool_call]",
+            ),
+            start("rollout-3"),
+            say(
+                "assistant",
+                "[external_agent_tool_result]\nledger.txt\n[/external_agent_tool_result]",
+            ),
+            start("01a2c556-turn"),
+            say("user", "Now add the invoices"),
+            say(
+                "user",
+                "[Message from Principal Engineer] The ledger must stay read-only",
+            ),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(
+            codex.join(format!("sessions/rollout-2026-03-01T10-00-00-{ID}.jsonl")),
+            text,
+        )
+        .unwrap();
+        w.ok("memory_refresh", json!({}));
+        let stored = |w: &World| -> Vec<(String, String, String)> {
+            let mut stmt = w
+                .session
+                .store
+                .db
+                .prepare("SELECT agent, role, ts FROM docs ORDER BY id")
+                .unwrap();
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+            rows.map(Result::unwrap).collect()
+        };
+        let row = |agent: &str, role: &str, ts: &str| (agent.to_owned(), role.to_owned(), ts.to_owned());
+        let (said, copied) = ("2026-01-10T10:00:00.000Z", "2026-03-01T10:00:00.000Z");
+        let native = [row("codex", "user", copied), row("codex", "agent-prompt", copied)];
+        assert_eq!(
+            stored(&w),
+            [&[row("codex", "user", said)], &native[..]].concat(),
+            "the only copy stays, with its own time and without tool output"
+        );
+
+        // What an earlier version stored: the wrong author and time, and a tool's output as a message.
+        let db = &w.session.store.db;
+        db.execute("UPDATE docs SET role = 'user', ts = '2026-03-01T10:00:00.000Z'", [])
+            .unwrap();
+        let copy: i64 = db.query_row("SELECT min(id) FROM docs", [], |r| r.get(0)).unwrap();
+        db.execute(
+            "INSERT INTO docs(hash, source, agent, project, session, role, ts, path, kind, text)
+              SELECT 'left over', source, agent, project, session, 'assistant', ts, path, kind, '[external_agent_tool_result]' FROM docs WHERE id = ?",
+            [copy],
+        )
+        .unwrap();
+        let fact = json!({"subject": "Ahmed", "subject_kind": "person", "relation": "owns", "object": "Ledger", "object_kind": "service", "evidence": copy, "quote": "Ahmed owns the Ledger service"});
+        w.ok("memory_remember", json!({"facts": [fact]}));
+        w.chat("-app", "s1", &[("user", said, json!("Ahmed owns the Ledger service"))]);
+        w.ok("memory_refresh", json!({}));
+
+        let import = |original: &std::path::Path| {
+            let list = json!({"records": [{"source_path": original, "imported_thread_id": ID}]});
+            std::fs::write(codex.join("external_agent_session_imports.json"), list.to_string()).unwrap();
+        };
+        import(&w.dir.join("deleted-since.jsonl"));
+        w.ok("memory_refresh", json!({}));
+        let kept = [
+            &[row("codex", "user", said)],
+            &native[..],
+            &[row("claude", "user", said)],
+        ]
+        .concat();
+        assert_eq!(
+            stored(&w),
+            kept,
+            "without its original, a copy loses only the tool output"
+        );
+        import(&w.dir.join("claude/projects/-app/s1.jsonl"));
+        w.ok("memory_refresh", json!({}));
+        assert_eq!(stored(&w), [&native[..], &[row("claude", "user", said)]].concat());
+        let ahmed = w.ok("memory_entity", json!({"name": "Ahmed"}));
+        assert_ne!(
+            ahmed["true_then"][0]["evidence"][0]["id"],
+            json!(copy),
+            "the fact now rests on the original: {ahmed}"
+        );
+        assert_eq!(ahmed["true_then"].as_array().unwrap().len(), 1);
+    }
+
     impl Drop for World {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
@@ -858,13 +972,13 @@ mod tests {
         w.ok("memory_unlearn", json!({"ids": [id], "how": "hide"}));
         assert!(w.session.briefing(6000).unwrap().is_empty());
         w.ok("memory_unlearn", json!({"ids": [id], "how": "restore"}));
-        assert_eq!(w.ok("memory_learned", json!({}))["notes"], 1);
+        assert_eq!(w.ok("memory_learned", json!({"full": true}))["notes"], 1);
         assert_eq!(w.ok("memory_unlearn", json!({"ids": [id]}))["would_remove"], 1);
         assert_eq!(
             w.ok("memory_unlearn", json!({"ids": [id], "confirm": true}))["removed"],
             1
         );
-        assert_eq!(w.ok("memory_learned", json!({}))["notes"], 0);
+        assert_eq!(w.ok("memory_learned", json!({"full": true}))["notes"], 0);
         let hits = w.ok("memory_search", json!({"query": "walrus port"}));
         assert!(
             hits["hits"]
@@ -1021,7 +1135,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!((done.notes, done.proposed, done.facts, done.refused), (2, 1, 1, 4));
-        let list = w.ok("memory_learned", json!({}));
+        let list = w.ok("memory_learned", json!({"full": true}));
         assert_eq!(list["notes"], 2);
         assert_eq!(
             list["list"][0]["project"], "H--app",
@@ -1038,7 +1152,7 @@ mod tests {
         assert!(w.session.briefing(6000).unwrap().contains("English"));
 
         w.ok("memory_unlearn", json!({"chat": user, "confirm": true}));
-        let left = w.ok("memory_learned", json!({}));
+        let left = w.ok("memory_learned", json!({"full": true}));
         assert_eq!(left["notes"], 1, "only the approved rule outlives the chat: {left}");
         assert_eq!(left["list"][0]["learned_from"]["quote"], "");
     }
@@ -1094,7 +1208,7 @@ mod tests {
         let shown = w.session.briefing(6000).unwrap();
         assert!(shown.contains("English") && !shown.contains("blue") && !shown.contains("skip"));
         assert_eq!(
-            w.ok("memory_learned", json!({}))["list"][0]["learned_from"]["approved_by_agent"],
+            w.ok("memory_learned", json!({"full": true}))["list"][0]["learned_from"]["approved_by_agent"],
             true
         );
         distill::settle(&mut w.session, ids[1], true).unwrap();
@@ -1208,7 +1322,7 @@ mod tests {
             &[],
             "conflict",
         );
-        let list = w.ok("memory_learned", json!({}));
+        let list = w.ok("memory_learned", json!({"full": true}));
         assert_eq!(list["notes"], 1, "{list}");
         assert_eq!(list["list"][0]["text"], "Export the report as HTML");
         assert_eq!(
