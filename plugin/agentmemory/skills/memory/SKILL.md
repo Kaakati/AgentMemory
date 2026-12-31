@@ -10,7 +10,7 @@ The `memory_*` tools reach every past chat on this machine, the notes agents wer
 - **Recall.** `memory_search` for a question, `memory_timeline` for how something developed, `memory_zoom` before relying on
   a hit. `memory_entity` for what is true of a person, service or project, `memory_path` for how two are connected.
   Most questions need more than one angle: put the others in `also`, each worded like the message to find, with dates when
-  the question names a time.
+  the question names a time. For what the user wanted, decided or disliked, add `who: user`.
 - **Learn.** When the user corrects you or states a rule, `memory_learn` one self-contained note, with the reason. If the
   reply lists similar notes, settle them so one stands. Pass `corrects` for old turns that are now known to be wrong.
 - **Guard.** When a lesson or rule is about a specific command or code pattern, give the note a `guard` so it speaks up

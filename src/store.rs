@@ -81,6 +81,8 @@ pub struct Filters {
     pub agent: Option<String>,
     /// `memory` or `transcript`; `tool` switches to the tool-output lane.
     pub source: Option<String>,
+    /// Only what the user typed, not what agents wrote.
+    pub typed: bool,
     pub since: Option<String>,
     pub until: Option<String>,
     /// The highest `docs.vis` the reader may see.
@@ -95,6 +97,7 @@ impl Filters {
     fn narrows(&self) -> bool {
         !self.projects.is_empty()
             || self.agent.is_some()
+            || self.typed
             || self.since.is_some()
             || self.until.is_some()
             || self.source.as_deref().is_some_and(|s| s != "tool")
@@ -111,6 +114,9 @@ impl Filters {
         if !self.projects.is_empty() {
             sql += &format!(" AND d.project IN ({})", marks(self.projects.len()));
             args.extend(self.projects.iter().cloned().map(Sql::from));
+        }
+        if self.typed {
+            sql += " AND d.role = 'user'";
         }
         for (column, value) in [
             ("d.agent =", &self.agent),
@@ -256,11 +262,9 @@ impl Store {
                     r.hash, r.source, r.agent, r.project, r.session, r.role, r.ts, path, r.kind, r.tool, r.text
                 ])?;
                 if new == 0 {
-                    // Other agents' messages have an id of their own, and nothing about them is guessed.
-                    if r.agent == "codex"
-                        && let Some(id) = correct
-                            .query_row(params![r.hash, r.session, r.role, r.ts], |q| q.get::<_, i64>(0))
-                            .optional()?
+                    if let Some(id) = correct
+                        .query_row(params![r.hash, r.session, r.role, r.ts], |q| q.get::<_, i64>(0))
+                        .optional()?
                     {
                         sessions.extend(r.session.clone());
                         if r.role != Some("user") {

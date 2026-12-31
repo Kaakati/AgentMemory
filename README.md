@@ -262,7 +262,7 @@ are not a security barrier: an agent that words the command differently gets pas
 
 | Page | What you can do |
 |---|---|
-| Search | Search every chat by meaning and keyword, filter by project, agent and date, and open a result in its chat |
+| Search | Search every chat by meaning and keyword, filter by project, agent, author and date, and open a result in its chat |
 | Chats | Read any conversation, hide it from every agent, or delete it |
 | To approve | Approve or reject rules found in your chats, next to the words they came from |
 | Notes | Write, edit, put away or delete notes, see earlier wordings, and set guards |
@@ -439,6 +439,8 @@ flowchart LR
 
 - **Two searches.** Keywords find names and error codes. Embeddings (embeddinggemma-300m) find the same thought in other
   words. Reciprocal rank fusion joins the two lists without having to compare their scores.
+- **Only your words.** `who: user`, or `--who user` on the command line, leaves out what agents wrote. They write far more
+  than you do, so this helps when the question is what you wanted or decided.
 - **Several angles at once.** An agent can put up to seven more queries in one search, each with its own dates. The lists are
   merged, and the main question counts double.
 - **No vector database.** Each embedding is kept twice: one bit per dimension in memory, 96 bytes a passage, and int8 on

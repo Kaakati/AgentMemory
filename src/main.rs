@@ -28,7 +28,7 @@ use tools::Session;
 
 const HELP: &str = "agentmemory: search every chat with your coding agents, and a graph of what they established
 
-  search <question>        --project --agent --source --since --until --sort --k
+  search <question>        --project --agent --source --since --until --sort --k; --who user leaves out what agents wrote
   timeline <question>...   one dated line per turn; or --chat <id>
   zoom <id>...             turns in full, with the turns around a single one
   about <file|ticket|#pr>  --project
@@ -77,9 +77,9 @@ struct Args {
 const FLAGS: [&str; 9] = [
     "full", "quiet", "part", "distill", "undo", "detach", "yes", "off", "private",
 ];
-const OPTIONS: [&str; 18] = [
-    "port", "kind", "project", "agent", "source", "since", "until", "sort", "k", "chat", "at", "seconds", "lines",
-    "on", "match", "unless", "files", "level",
+const OPTIONS: [&str; 19] = [
+    "who", "port", "kind", "project", "agent", "source", "since", "until", "sort", "k", "chat", "at", "seconds",
+    "lines", "on", "match", "unless", "files", "level",
 ];
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Args> {
@@ -759,6 +759,14 @@ mod tests {
             "the fact now rests on the original: {ahmed}"
         );
         assert_eq!(ahmed["true_then"].as_array().unwrap().len(), 1);
+        let mine = w.ok("memory_search", json!({"query": "ledger", "who": "user"}));
+        let mine = mine["hits"].as_array().unwrap();
+        assert!(!mine.is_empty() && mine.iter().all(|h| h["who"] == "user"), "{mine:?}");
+        assert!(
+            w.found("ledger").len() > mine.len(),
+            "the agent's message is found without it"
+        );
+        assert!(!w.call("memory_search", json!({"query": "ledger", "who": "me"})).0);
     }
 
     impl Drop for World {

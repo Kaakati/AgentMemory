@@ -12,7 +12,7 @@ const sourceName = (s: string) => (s === "notes" ? "Your notes" : s === "learned
 
 export function SearchPage() {
   const { query } = useRoute()
-  const [q, project, agent, sort, age] = ["q", "project", "agent", "sort", "age"].map((k) => query.get(k) ?? "")
+  const [q, project, agent, who, sort, age] = ["q", "project", "agent", "who", "sort", "age"].map((k) => query.get(k) ?? "")
   const [text, setText] = useState(q)
   const field = useRef<HTMLInputElement>(null)
   useEffect(() => setText(q), [q])
@@ -26,8 +26,8 @@ export function SearchPage() {
     return () => removeEventListener("keydown", slash)
   }, [])
 
-  const change = (next: object) => go(link("/search", { q: text.trim(), project, agent, sort, age, ...next }))
-  const found = useLoad<Found>(q ? [q, project, agent, sort, age].join("\n") : null, (signal) =>
+  const change = (next: object) => go(link("/search", { q: text.trim(), project, agent, who, sort, age, ...next }))
+  const found = useLoad<Found>(q ? [q, project, agent, who, sort, age].join("\n") : null, (signal) =>
     tool(
       "search",
       {
@@ -35,6 +35,7 @@ export function SearchPage() {
         k: 25,
         project: project || undefined,
         agent: agent || undefined,
+        who: who || undefined,
         sort: sort || undefined,
         since: age ? new Date(Date.now() - Number(age) * 864e5).toISOString() : undefined,
       },
@@ -73,6 +74,15 @@ export function SearchPage() {
       <div className="mt-3 flex flex-wrap gap-2">
         <Project value={project} onChange={(project) => change({ project })} />
         <Choose label="Source" all="All sources" value={agent} options={sources} name={sourceName} onChange={(agent) => change({ agent })} />
+        <Select value={who || "anyone"} onValueChange={(v) => change({ who: v === "anyone" ? "" : v })}>
+          <SelectTrigger aria-label="Written by">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="anyone">You and agents</SelectItem>
+            <SelectItem value="user">Only what you wrote</SelectItem>
+          </SelectContent>
+        </Select>
         <Select value={age || "any"} onValueChange={(v) => change({ age: v === "any" ? "" : v })}>
           <SelectTrigger aria-label="Date">
             <SelectValue />

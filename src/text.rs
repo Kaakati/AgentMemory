@@ -144,7 +144,13 @@ pub fn by_an_agent(text: &str) -> bool {
     });
     // The owner's words can be passed on the same way, alone or among others.
     let owner = |line: &str| line.starts_with('[') && line.to_lowercase().contains("the owner]");
-    if text.starts_with("<project_claude_message ") {
+    const OPENINGS: [&str; 4] = [
+        "<project_claude_message ",
+        "<teammate-message ",
+        "Another Claude session sent a message",
+        "Here is a note offered by a side agent:",
+    ];
+    if OPENINGS.iter().any(|o| text.starts_with(o)) {
         return true;
     }
     HEADING.is_match(text) && !text.starts_with("[Owner's ") && !text.lines().any(owner)
@@ -316,6 +322,7 @@ mod tests {
             "[Message from Principal QA Engineer] Heads-up",
             "[Task #2806 from QA] Gate",
             "[Report] Task #7 done",
+            "Another Claude session sent a message:\n<teammate-message teammate_id=\"qa\">",
             "[2 messages arrived while you were working. Read them all]\n\n[Message from QA] Hi",
             "[Chief Executive Officer's answers to your request #254]\n1. Yes",
         ] {
@@ -323,6 +330,7 @@ mod tests {
         }
         for text in [
             "[Image #3] fix this",
+            "<wake reason=\"mention\"><message from=\"human\">This one is floating</message></wake>",
             "Message from QA",
             "[Request interrupted by user]",
             "[Owner's answers to your request #217]\nFull overhaul",

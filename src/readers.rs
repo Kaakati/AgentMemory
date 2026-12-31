@@ -92,7 +92,7 @@ const SKIPPED_FOLDERS: [&str; 5] = [
     ".user_uploaded",
 ];
 /// Bump when a reader's output changes, so unchanged files are read again.
-const READER_VERSION: u32 = 2;
+const READER_VERSION: u32 = 3;
 
 fn walk(dir: &Path, skip_hidden: bool, visit: &mut dyn FnMut(PathBuf)) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -302,6 +302,11 @@ struct Place {
 impl Place {
     fn turn(&self, role: &'static str, ts: Option<String>, text: String, hash: String) -> Row {
         let kind = if is_injected(&text) { "injected" } else { "conversation" };
+        let role = if role == "user" && by_an_agent(&text) {
+            "agent-prompt"
+        } else {
+            role
+        };
         Row {
             source: "transcript",
             agent: self.agent,
@@ -461,8 +466,11 @@ fn codex(path: &Path, cfg: &Config) -> Result<Parsed> {
         if ev["type"] == "session_meta" {
             // A forked chat repeats its parent's header; the first one names this session.
             place.get_or_insert_with(|| {
-                scripted = p["source"] == "exec" || !p["source"]["subagent"].is_null();
                 let cwd = string(&p["cwd"]);
+                // claude-mem drives an agent of its own from its folder, and Codex imports those chats too.
+                scripted = p["source"] == "exec"
+                    || !p["source"]["subagent"].is_null()
+                    || cwd.as_deref().is_some_and(|c| c.contains(".claude-mem"));
                 Place {
                     agent: "codex",
                     project: cwd.as_deref().map_or("?".into(), project_key),
@@ -543,7 +551,7 @@ fn codex(path: &Path, cfg: &Config) -> Result<Parsed> {
                     && kinds.as_array().is_some_and(|k| {
                         !k.is_empty() && k.iter().all(|k| !k.as_str().unwrap_or_default().starts_with("user."))
                     });
-                let shown = if role == "user" && (scripted || by_an_agent(&text)) {
+                let shown = if scripted && role == "user" {
                     "agent-prompt"
                 } else {
                     role
